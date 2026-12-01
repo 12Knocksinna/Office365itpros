@@ -5,7 +5,7 @@
 # 
 # V1.0 1-Dec-2026
 
-# GitHub Link: https://github.com/Office365/Office365itpros/blob/master/Send-SMTPMessageOAuth2.PS1
+# GitHub Link: https://github.com/12Knocksinna/Office365itpros/blob/master/Send-SMTPMessageOAuth2.PS1
 
 function Send-SmtpCommand {
     [CmdletBinding()]
@@ -41,7 +41,7 @@ function Send-SmtpCommand {
         Write-Verbose "S: $Line"
     }
 
-    if ($Response.Code -notin $ExpectedCode) {
+    If ($Response.Code -notin $ExpectedCode) {
         throw "SMTP command failed with response $($Response.Code): $($Response.Text)"
     }
 
@@ -54,6 +54,8 @@ function Protect-SmtpData {
         [Parameter(Mandatory = $true)]
         [string]$Text
     )
+
+    # Make sure that lines sent to SMTP are terminated with CRLF, as required by the SMTP protocol. Normalize line endings to CRLF.
 
     # Normalize line endings to the CRLF sequence required by SMTP.
     $NormalizedText = $Text -replace "`r`n", "`n"
@@ -79,6 +81,8 @@ function Read-SmtpResponse {
         [System.IO.StreamReader]$Reader
     )
 
+    # Read the SMTP response from the server, handling multi-line responses as defined in RFC 5321.
+
     $ResponseLines = New-Object "System.Collections.Generic.List[string]"
 
     $FirstLine = $Reader.ReadLine()
@@ -96,11 +100,11 @@ function Read-SmtpResponse {
     $ResponseCode = [int]$Matches.Code
     $Separator = $Matches.Separator
 
-    if ($Separator -eq "-") {
+    If ($Separator -eq "-") {
         do {
             $Line = $Reader.ReadLine()
 
-            if ($null -eq $Line) {
+            If ($null -eq $Line) {
                 throw "The SMTP server closed a multiline response unexpectedly."
             }
 
@@ -123,6 +127,8 @@ function ConvertTo-Base64Url {
         [Parameter(Mandatory = $true)]
         [byte[]]$InputBytes
     )
+
+    # Convert the input bytes to standard Base64 encoding.
 
     $Base64 = [Convert]::ToBase64String($InputBytes)
 
@@ -148,7 +154,10 @@ function Get-OAuthAccessToken {
         $Certificate
     )
 
-    if (-not $Certificate.HasPrivateKey) {
+    # Get an OAuth 2.0 access token from Entra ID using a certificate-based client assertion. The access token is
+    # for Exchange Online
+
+    If (-not $Certificate.HasPrivateKey) {
         throw "Certificate '$($Certificate.Thumbprint)' does not have a private key."
     }
 
@@ -159,7 +168,7 @@ function Get-OAuthAccessToken {
 
     $TokenEndpoint = "https://login.microsoftonline.com/$TenantId/oauth2/v2.0/token"
 
-    # Microsoft Entra ID uses the certificate thumbprint in the x5t
+    #  Entra ID uses the certificate thumbprint in the x5t
     # property to identify the certificate used to sign the assertion.
     $CertificateHash = $Certificate.GetCertHash()
     $CertificateThumbprint = ConvertTo-Base64Url `
@@ -234,11 +243,9 @@ function Get-OAuthAccessToken {
         If ([string]::IsNullOrWhiteSpace($ErrorDetails)) {
             $ErrorDetails = $_.Exception.Message
         }
-
         throw "Failed to obtain an OAuth access token. $ErrorDetails"
     }
-
-    if ([string]::IsNullOrWhiteSpace($TokenResponse.access_token)) {
+    If ([string]::IsNullOrWhiteSpace($TokenResponse.access_token)) {
         throw "Microsoft Entra ID returned no access token."
     }
 
@@ -253,6 +260,7 @@ function ConvertTo-MimeEncodedWord {
         [string]$Text
     )
 
+    # Convert a string to an RFC 2047 MIME encoded-word using UTF-8 and Base64 encoding.
     If ([string]::IsNullOrEmpty($Text)) {
         return ""
     }
@@ -297,8 +305,8 @@ function Send-OAuthSmtpMessage {
         [string]$Body
     )
 
-    $TcpClient = $null
-    $NetworkStream = $null
+    # Send an email message using SMTP AUTH with OAuth 2.0 access token authentication. 
+   
     $TlsStream = $null
     $Reader = $null
     $Writer = $null
@@ -583,7 +591,9 @@ Write-Verbose "Encoded subject:  [$EncodedSubject]"
 
 
 
-# Define the application ID, tenant ID, and certificate thumbprint for the Azure AD app registration.
+# Define the application ID, tenant ID, and certificate thumbprint for the Entra ID app registration.
+# These values will be diffreent for your environment. You can create an app registration in the Entra admin center
+# and configure it to use a certificate for authentication.
 $Appid = '0f1c5455-2664-4023-9c52-5c924ffc7bfb'
 $TenantId = 'b662313f-14fc-43a2-9a7a-d2e27f4f3478'
 $CertificateThumbprint = 'F4532E24BB68AFE640597EF0248BCEA83FBFE20B'
@@ -594,10 +604,13 @@ $Certificate = Get-Item "Cert:\CurrentUser\My\$CertificateThumbprint"
 $AccessToken = Get-OAuthAccessToken -TenantId $TenantId -ClientId $AppId -Certificate $Certificate
 
 # Send an email using the access token and SMTP.
+# The values you use will be different!
 $MsgFrom = "customer.services@office365itpros.com"
 $Recipient = "tony.redmond@office365itpros.com"
+# Read in HTML content for the message we want to send.
 $MsgBody = (Get-Content -Path ".\Message.html" -Raw)
 
+# And submit the message for processing
 $Result = Send-OAuthSmtpMessage -Server "smtp.office365.com" -Port 587 -AccessToken $AccessToken -FromAddress $MsgFrom -FromName "Customer Services" `
     -ToAddress $Recipient -Subject "SMTP OAuth 2.0 test" -Body $MsgBody
 
