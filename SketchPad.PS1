@@ -2179,3 +2179,421 @@ ForEach ($Module in $Modules) {
 }
 
 
+
+#---- SMTP OAuth
+
+
+function Send-SmtpCommand {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [System.IO.StreamWriter]$Writer,
+
+        [Parameter(Mandatory = $true)]
+        [System.IO.StreamReader]$Reader,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Command,
+
+        [Parameter(Mandatory = $true)]
+        [int[]]$ExpectedCode,
+
+        [switch]$Sensitive
+    )
+
+    if ($Sensitive) {
+        Write-Verbose "C: AUTH XOAUTH2 <token removed>"
+    }
+    else {
+        Write-Verbose "C: $Command"
+    }
+
+    $Writer.WriteLine($Command)
+    $Writer.Flush()
+
+    $Response = Read-SmtpResponse -Reader $Reader
+
+    foreach ($Line in $Response.Lines) {
+        Write-Verbose "S: $Line"
+    }
+
+    if ($Response.Code -notin $ExpectedCode) {
+        throw "SMTP command failed with response $($Response.Code): $($Response.Text)"
+    }
+
+    return $Response
+}
+
+function ConvertTo-MimeEncodedWord {
+    [CmdletBinding()]
+    param (
+        [AllowEmptyString()]
+        [string]$Text
+    )
+
+    if ([string]::IsNullOrEmpty($Text)) {
+        return ""
+    }
+
+    # Printable ASCII needs no MIME encoded-word handling.
+    if ($Text -notmatch '[^\x20-\x7E]') {
+        return $Text
+    }
+
+    $Bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    $Base64 = [Convert]::ToBase64String($Bytes)
+
+    return "=?utf-8?B?$Base64?="
+}
+
+function Send-OAuthSmtpMessage {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$Server,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateRange(1, 65535)]
+        [int]$Port,
+
+        [Parameter(Mandatory = $true)]
+        [string]$AccessToken,
+
+        [Parameter(Mandatory = $true)]
+        [string]$FromAddress,
+
+        [string]$FromName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ToAddress,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Subject,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Body
+    )
+
+    $TcpClient = $null
+    $NetworkStream = $null
+    $TlsStream = $null
+    $Reader = $null
+    $Writer = $null
+
+    try {
+        #
+        # Establish the initial SMTP connection.
+        #
+
+        $TcpClient = New-Object System.Net.Sockets.TcpClient
+        $TcpClient.ReceiveTimeout = 30000
+        $TcpClient.SendTimeout = 30000
+
+        Write-Verbose "Connecting to ${Server}:$Port"
+
+        $TcpClient.Connect($Server, $Port)
+        $NetworkStream = $TcpClient.GetStream()
+
+        $Reader = New-Object System.IO.StreamReader(
+            $NetworkStream,
+            [System.Text.Encoding]::ASCII,
+            $false,
+            1024,
+            $true
+        )
+
+        $Writer = New-Object System.IO.StreamWriter(
+            $NetworkStream,
+            [System.Text.Encoding]::ASCII,
+            1024,
+            $true
+        )
+
+        $Writer.NewLine = "`r`n"
+        $Writer.AutoFlush = $true
+
+        $Greeting = Read-SmtpResponse -Reader $Reader
+
+        foreach ($Line in $Greeting.Lines) {
+            Write-Verbose "S: $Line"
+        }
+
+        if ($Greeting.Code -ne 220) {
+            throw "Unexpected SMTP greeting: $($Greeting.Text)"
+        }
+
+        $ClientName = [System.Net.Dns]::GetHostName()
+
+        $EhloResponse = Send-SmtpCommand `
+            -Writer $Writer `
+            -Reader $Reader `
+            -Command "EHLO $ClientName" `
+            -ExpectedCode 250
+
+        if ($EhloResponse.Text -notmatch '(?im)^250[ -]STARTTLS\s*$') {
+            throw "The SMTP server did not advertise STARTTLS."
+        }
+
+        $null = Send-SmtpCommand `
+            -Writer $Writer `
+            -Reader $Reader `
+            -Command "STARTTLS" `
+            -ExpectedCode 220
+
+        #
+        # The existing reader and writer can't be used after STARTTLS.
+        #
+
+        $Reader.Dispose()
+        $Writer.Dispose()
+
+        $Reader = $null
+        $Writer = $null
+
+        #
+        # Upgrade the connection to TLS.
+        #
+
+        $TlsStream = New-Object System.Net.Security.SslStream(
+            $NetworkStream,
+            $false
+        )
+
+        $TlsStream.AuthenticateAsClient(
+            $Server,
+            $null,
+            [System.Security.Authentication.SslProtocols]::Tls12,
+            $true
+        )
+
+        if (
+            -not $TlsStream.IsAuthenticated -or
+            -not $TlsStream.IsEncrypted
+        ) {
+            throw "The TLS connection couldn't be authenticated and encrypted."
+        }
+
+        Write-Verbose "TLS established using $($TlsStream.SslProtocol)."
+
+        $Reader = New-Object System.IO.StreamReader(
+            $TlsStream,
+            [System.Text.Encoding]::ASCII,
+            $false,
+            1024,
+            $true
+        )
+
+        $Writer = New-Object System.IO.StreamWriter(
+            $TlsStream,
+            [System.Text.Encoding]::ASCII,
+            1024,
+            $true
+        )
+
+        $Writer.NewLine = "`r`n"
+        $Writer.AutoFlush = $true
+
+        #
+        # RFC 3207 requires EHLO to be issued again after STARTTLS.
+        #
+
+        $SecureEhloResponse = Send-SmtpCommand `
+            -Writer $Writer `
+            -Reader $Reader `
+            -Command "EHLO $ClientName" `
+            -ExpectedCode 250
+
+        if (
+            $SecureEhloResponse.Text -notmatch
+            '(?im)^250[ -].*AUTH.*XOAUTH2'
+        ) {
+            throw "The SMTP server did not advertise XOAUTH2 authentication."
+        }
+
+      # Construct the XOAUTH2 initial client response.
+        #
+        # Decoded format:
+        #
+        # user=sender@example.com^Aauth=Bearer token^A^A
+        #
+        # ^A represents ASCII character 0x01.
+        #
+
+        $ControlA = [char]1
+
+        $OAuthString = (
+            "user=$FromAddress" +
+            $ControlA +
+            "auth=Bearer $AccessToken" +
+            $ControlA +
+            $ControlA
+        )
+
+        $OAuthBytes =
+            [System.Text.Encoding]::UTF8.GetBytes($OAuthString)
+
+        $OAuthBase64 =
+            [System.Convert]::ToBase64String($OAuthBytes)
+
+        $null = Send-SmtpCommand `
+            -Writer $Writer `
+            -Reader $Reader `
+            -Command "AUTH XOAUTH2 $OAuthBase64" `
+            -ExpectedCode 235 `
+            -Sensitive
+
+        #
+        # Construct the MIME message.
+        #
+
+        $MessageIdDomain = $FromAddress.Split("@")[-1]
+       $MessageGuid = [Guid]::NewGuid().ToString()
+        $MessageId = "<$MessageGuid@$MessageIdDomain>"
+
+        $Date = [datetime]::Now.ToString(
+            "ddd, dd MMM yyyy HH:mm:ss zzz",
+            [Globalization.CultureInfo]::InvariantCulture
+        )
+
+        $EncodedSubject = ConvertTo-MimeEncodedWord `
+            -Text $Subject
+
+        $EncodedFromName = ConvertTo-MimeEncodedWord `
+            -Text $FromName
+
+        if ([string]::IsNullOrWhiteSpace($EncodedFromName)) {
+            $FromHeader = $FromAddress
+        }
+        else {
+            $FromHeader = "$EncodedFromName <$FromAddress>"
+        }
+
+        $NormalizedBody = $Body -replace "`r`n", "`n"
+        $NormalizedBody = $NormalizedBody -replace "`r", "`n"
+        $NormalizedBody = $NormalizedBody -replace "`n", "`r`n"
+
+        $BodyBytes =
+            [System.Text.Encoding]::UTF8.GetBytes($NormalizedBody)
+
+        $BodyBase64 = [System.Convert]::ToBase64String(
+            $BodyBytes,
+            [System.Base64FormattingOptions]::InsertLineBreaks
+        )
+
+        $MimeLines = @(
+            "From: $FromHeader"
+            "To: $ToAddress"
+            "Subject: $EncodedSubject"
+            "Date: $Date"
+            "Message-ID: $MessageId"
+            "MIME-Version: 1.0"
+            'Content-Type: text/html; charset="utf-8"'
+            "Content-Transfer-Encoding: base64"
+            ""
+            $BodyBase64
+        )
+
+        $MimeMessage = $MimeLines -join "`r`n"
+
+        $ProtectedMessage = Protect-SmtpData `
+            -Text $MimeMessage
+
+        #
+        # Submit the SMTP envelope and MIME message.
+        #
+
+        $null = Send-SmtpCommand `
+            -Writer $Writer `
+            -Reader $Reader `
+            -Command "MAIL FROM:<$FromAddress>" `
+            -ExpectedCode 250
+
+        $null = Send-SmtpCommand `
+            -Writer $Writer `
+            -Reader $Reader `
+            -Command "RCPT TO:<$ToAddress>" `
+            -ExpectedCode @(250, 251)
+
+        $null = Send-SmtpCommand `
+            -Writer $Writer `
+            -Reader $Reader `
+            -Command "DATA" `
+            -ExpectedCode 354
+
+        Write-Verbose "C: <MIME message content>"
+
+        $Writer.Write($ProtectedMessage)
+        $Writer.Write("`r`n.`r`n")
+        $Writer.Flush()
+
+        $DataResponse = Read-SmtpResponse -Reader $Reader
+
+        foreach ($Line in $DataResponse.Lines) {
+            Write-Verbose "S: $Line"
+        }
+
+        if ($DataResponse.Code -ne 250) {
+            throw (
+                "Exchange Online rejected the message: {0}" -f
+                $DataResponse.Text
+            )
+        }
+
+        $Result = [PSCustomObject]@{
+            Status        = "Submitted"
+            Sender        = $FromAddress
+            Recipient     = $ToAddress
+            Subject       = $Subject
+            MessageId     = $MessageId
+            SmtpResponse  = $DataResponse.Text
+            SubmissionUtc = [datetime]::UtcNow
+        }
+
+        #
+        # A QUIT failure does not invalidate a successful submission.
+        #
+
+        try {
+            $null = Send-SmtpCommand `
+                -Writer $Writer `
+                -Reader $Reader `
+                -Command "QUIT" `
+                -ExpectedCode 221
+        }
+        catch {
+            Write-Verbose (
+                "The SMTP QUIT command did not complete: {0}" -f
+                $_.Exception.Message
+            )
+        }
+
+        return $Result
+    }
+    finally {
+        #
+        # The outer try/finally guarantees cleanup while allowing the
+        # original SMTP exception to return to the calling code.
+        #
+
+        if ($null -ne $Writer) {
+            $Writer.Dispose()
+        }
+
+        if ($null -ne $Reader) {
+            $Reader.Dispose()
+        }
+
+        if ($null -ne $TlsStream) {
+            $TlsStream.Dispose()
+        }
+
+        if ($null -ne $NetworkStream) {
+            $NetworkStream.Dispose()
+        }
+
+        if ($null -ne $TcpClient) {
+            $TcpClient.Dispose()
+        }
+    }
+}
+
