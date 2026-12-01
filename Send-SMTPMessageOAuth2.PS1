@@ -589,7 +589,7 @@ Write-Verbose "Encoded subject:  [$EncodedSubject]"
     }
 }
 
-
+# Start of processing
 
 # Define the application ID, tenant ID, and certificate thumbprint for the Entra ID app registration.
 # These values will be diffreent for your environment. You can create an app registration in the Entra admin center
