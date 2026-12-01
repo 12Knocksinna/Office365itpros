@@ -171,8 +171,7 @@ function Get-OAuthAccessToken {
     #  Entra ID uses the certificate thumbprint in the x5t
     # property to identify the certificate used to sign the assertion.
     $CertificateHash = $Certificate.GetCertHash()
-    $CertificateThumbprint = ConvertTo-Base64Url `
-        -InputBytes $CertificateHash
+    $CertificateThumbprint = ConvertTo-Base64Url -InputBytes $CertificateHash
 
     $JwtHeader = [ordered]@{
         alg = "RS256"
@@ -206,17 +205,12 @@ function Get-OAuthAccessToken {
     $RsaPrivateKey = $null
 
     Try {
-        $RsaPrivateKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey(
-            $Certificate
-        )
+        $RsaPrivateKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
         If ($null -eq $RsaPrivateKey) {
             throw "Certificate '$($Certificate.Thumbprint)' does not have an accessible RSA private key."
         }
-        $SignatureBytes = $RsaPrivateKey.SignData(
-            $UnsignedAssertionBytes,
-            [Security.Cryptography.HashAlgorithmName]::SHA256,
-            [Security.Cryptography.RSASignaturePadding]::Pkcs1
-        )
+        $SignatureBytes = $RsaPrivateKey.SignData($UnsignedAssertionBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,`
+            [Security.Cryptography.RSASignaturePadding]::Pkcs1)
     } Catch {
         throw "Failed to sign the OAuth client assertion. $($_.Exception.Message)"
     } Finally {
@@ -595,8 +589,14 @@ Write-Verbose "Encoded subject:  [$EncodedSubject]"
 # These values will be diffreent for your environment. You can create an app registration in the Entra admin center
 # and configure it to use a certificate for authentication.
 $Appid = '0f1c5455-2664-4023-9c52-5c924ffc7bfb'
-$TenantId = 'b662313f-14fc-43a2-9a7a-d2e27f4f3478'
+$TenantId = 'a662313f-14fc-43a2-9a7a-d2e27f4f3478'
 $CertificateThumbprint = 'F4532E24BB68AFE640597EF0248BCEA83FBFE20B'
+
+# Values for the sender of the message and the recipient.
+# Any valid SMTP address can be used for the recipient. The sender must be a mailbox in the tenant that comes within
+# the management scope assigned to the Entra ID app. It can be a shared mailbox or a user mailbox.
+$MsgFrom = "customer.services@office365itpros.com"
+$Recipient = "AdminDL@office365itpros.com"
 
 # Get the certificate from the CurrentUser\My store using the thumbprint.
 $Certificate = Get-Item "Cert:\CurrentUser\My\$CertificateThumbprint"
@@ -604,9 +604,7 @@ $Certificate = Get-Item "Cert:\CurrentUser\My\$CertificateThumbprint"
 $AccessToken = Get-OAuthAccessToken -TenantId $TenantId -ClientId $AppId -Certificate $Certificate
 
 # Send an email using the access token and SMTP.
-# The values you use will be different!
-$MsgFrom = "customer.services@office365itpros.com"
-$Recipient = "tony.redmond@office365itpros.com"
+
 # Read in HTML content for the message we want to send.
 $MsgBody = (Get-Content -Path ".\Message.html" -Raw)
 
