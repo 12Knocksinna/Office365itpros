@@ -44,10 +44,10 @@ ForEach ($M in $Mbx) {
               }  Else {$AccessRights = $AccessRights + "; " + $Access }
             }
             $ReportLine = [PSCustomObject]@{
-                  Mailbox       = $M.DisplayName
-                  Folder        = $Folder.Name
-                  Permission    = $AccessRights
-                  'Assigned to' = $User }
+                Mailbox       = $M.DisplayName
+                Folder        = $Folder.Name
+                Permission    = $AccessRights
+                'Assigned to' = $User }
             $Report.Add($ReportLine) }}
           # Debug line -uncomment if you want to see these messages
           # Write-Host "Mailbox:" $M.Name "Permission" $Permission.AccessRights "on" $Folder.Name "for" $User
