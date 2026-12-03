@@ -4,16 +4,14 @@
 .SYNOPSIS
 
 A small, read-only Microsoft 365 calendar companion for Windows. Created with the help of Microsoft Copilot to demonstrate 
-how PowerShell can use Microsoft Graph and WPF to build an application that displays today's appointments, highlights current a
-nd upcoming meetings, provides a live countdown, displays time-sensitive Join buttons, hides older completed meetings, 
-and minimizes to the Windows notification area.
+how PowerShell can use Microsoft Graph and WPF to build an application that displays today's appointments, highlights current 
+and upcoming meetings, provides a live countdown, displays time-sensitive Join buttons, hides older completed meetings, 
+and minimizes to the Windows notification area. Minimizing the window or clicking its Close button sends the companion to the 
+notification area. Use Exit from the notification-area menu to terminate the application.
 
 .DESCRIPTION
-    Uses Microsoft Graph with Calendars.Read to show today's appointments in
-    a WPF window. The companion refreshes automatically, highlights current
-    and next meetings, provides a live countdown, displays time-sensitive Join
-    buttons, hides older completed meetings, and minimizes to the notification
-    area.
+    Uses Microsoft Graph with the delegated Calendars.Read and MailboxSettings.Read permissions 
+    to display today’s appointments in a WPF window.
 
 .NOTES
     Requires:
@@ -23,7 +21,7 @@ and minimizes to the Windows notification area.
       - Uses delegated permissions to read the signed-in user's calendar and mailbox settings. The first time you run the script, 
         you will be prompted to sign in to Entra ID.
 
-    The script can run in an interactive PowerShell session connnected to Microsoft Graph, or it can be started from a 
+    The script can run in an interactive PowerShell session connected to Microsoft Graph, or it can be started from a 
     double-clickable .PS1 file. If you want to run it from a double-clickable .PS1 file, make sure that your PowerShell 
     execution policy allows it. You can also create a shortcut to the script and set the target to run PowerShell in STA mode 
     with the script as an argument. For example:
@@ -157,7 +155,7 @@ function Get-CalendarEvents {
     # This is a debugging output to tell us how long the Graph request took and how many events were returned. 
     # This is useful for troubleshooting and performance monitoring, but you don't need to output the information.
     Write-Host ('Graph request: {0:N2} seconds; {1} event(s)' -f $GraphTimer.Elapsed.TotalSeconds, $Results.Count )
-    Write-Host "`nEvents returned by Microsoft Graph:" -ForegroundColor Cyan
+    Write-Host "Events returned by Microsoft Graph:" -ForegroundColor Cyan
 
     Foreach ($ReturnedEvent in $Results) {
         $State = if ($ReturnedEvent.IsCancelled) { ' [canceled]' } else { '' }
@@ -179,9 +177,10 @@ function Show-CalendarWindow {
         return
     }
 
-    $script:Window.WindowState = [Windows.WindowState]::Normal
-    $script:Window.ShowInTaskbar = $true
     $script:Window.Show()
+    $script:Window.ShowInTaskbar = $true
+    $script:Window.WindowState =
+        [Windows.WindowState]::Normal
 
     [void]$script:Window.Activate()
 
@@ -190,15 +189,15 @@ function Show-CalendarWindow {
 
     [void]$script:Window.Focus()
 }
-
-function Hide-CalendarWindow {
+function Send-CalendarWindowToTray {
 
     if ($null -eq $script:Window) {
         return
     }
 
     $script:Window.ShowInTaskbar = $false
-    $script:Window.Hide()
+    $script:Window.WindowState =
+        [Windows.WindowState]::Minimized
 }
 
 function Stop-CalendarCompanion {
@@ -452,11 +451,13 @@ function Update-Calendar {
     $script:RefreshButton.Content = 'Refreshing...'
 
     # Force WPF to show the status before the synchronous Graph request.
+  if ($script:Window.IsVisible) {
+
     $script:Window.Dispatcher.Invoke(
         [Windows.Threading.DispatcherPriority]::Render,
         [Action]{}
     )
-
+}
     try {
         $Events = @(Get-CalendarEvents)
         $Now = Get-Date
@@ -558,7 +559,7 @@ function Update-Calendar {
         if ($script:EventPanel.Children.Count -eq 0) {
             $ErrorText = [Windows.Controls.TextBlock]::new()
             $ErrorText.Text = (
-                "Unable to retrieve calendar events.`n{0}" -f
+                "Unable to retrieve calendar events. {0}" -f
                 $_.Exception.Message
             )
             $ErrorText.Foreground = 'Firebrick'
@@ -681,36 +682,80 @@ function Start-CalendarCompanion {
         Update-Calendar -Reason 'automatic refresh'
     })
 
-    # Notification-area icon and menu.
-    $script:TrayIcon = [System.Windows.Forms.NotifyIcon]::new()
-    $script:TrayIcon.Icon = [System.Drawing.SystemIcons]::Application
-    $script:TrayIcon.Text = 'PowerShell Calendar Companion'
+# Notification-area icon.
+# Notification-area icon.
 
-    $TrayMenu = [System.Windows.Forms.ContextMenuStrip]::new()
-    $OpenItem = [System.Windows.Forms.ToolStripMenuItem]::new('Open Calendar')
-    $RefreshItem = [System.Windows.Forms.ToolStripMenuItem]::new('Refresh')
-    $ExitItem = [System.Windows.Forms.ToolStripMenuItem]::new('Exit')
+$script:TrayIcon = [System.Windows.Forms.NotifyIcon]::new()
+$script:TrayIcon.Icon =
+    [System.Drawing.SystemIcons]::Application
+$script:TrayIcon.Text =
+    'PowerShell Calendar Companion'
 
-    $OpenItem.Add_Click({ Show-CalendarWindow })
-    $RefreshItem.Add_Click({ Update-Calendar -Reason 'notification-area refresh' })
-    $ExitItem.Add_Click({ Stop-CalendarCompanion })
+# Build the notification-area menu.
 
-    [void]$TrayMenu.Items.Add($OpenItem)
-    [void]$TrayMenu.Items.Add($RefreshItem)
-    [void]$TrayMenu.Items.Add(
-        [System.Windows.Forms.ToolStripSeparator]::new()
+$TrayMenu =
+    [System.Windows.Forms.ContextMenuStrip]::new()
+
+$OpenItem =
+    [System.Windows.Forms.ToolStripMenuItem]::new(
+        'Open Calendar'
     )
-    [void]$TrayMenu.Items.Add($ExitItem)
 
-    $script:TrayIcon.ContextMenuStrip = $TrayMenu
-    $script:TrayIcon.Add_MouseClick({
-        param($AppSender, $AppEventArgs)
+$RefreshItem =
+    [System.Windows.Forms.ToolStripMenuItem]::new(
+        'Refresh'
+    )
 
-        if ($AppEventArgs.Button -eq  [System.Windows.Forms.MouseButtons]::Left) {
-            Show-CalendarWindow
-        }
-    })
-    $script:TrayIcon.Visible = $true
+$ExitItem =
+    [System.Windows.Forms.ToolStripMenuItem]::new(
+        'Exit'
+    )
+
+$OpenItem.Add_Click({
+    Show-CalendarWindow
+})
+
+$RefreshItem.Add_Click({
+    Update-Calendar -Reason 'notification-area refresh'
+})
+
+$ExitItem.Add_Click({
+    Stop-CalendarCompanion
+})
+
+[void]$TrayMenu.Items.Add($OpenItem)
+[void]$TrayMenu.Items.Add($RefreshItem)
+
+[void]$TrayMenu.Items.Add(
+    [System.Windows.Forms.ToolStripSeparator]::new()
+)
+
+[void]$TrayMenu.Items.Add($ExitItem)
+
+# Restore the window by double-clicking the notification icon.
+
+$script:TrayIcon.Add_DoubleClick({
+    Show-CalendarWindow
+})
+
+# Explicitly display the menu on a right-button release.
+# This avoids relying on NotifyIcon.ContextMenuStrip to
+# display the menu automatically.
+
+$script:TrayIcon.Add_MouseUp({
+    param($AppSender, $AppEventArgs)
+
+    if (
+        $AppEventArgs.Button -eq
+        [System.Windows.Forms.MouseButtons]::Right
+    ) {
+        $TrayMenu.Show(
+            [System.Windows.Forms.Cursor]::Position
+        )
+    }
+})
+
+$script:TrayIcon.Visible = $true
 
     # Closing or minimizing hides the window. Exit is available from the tray
     # menu so the notification-area process remains deliberate and predictable.
@@ -720,7 +765,7 @@ function Start-CalendarCompanion {
     if (-not $script:ExitRequested) {
 
         $AppEventArgs.Cancel = $true
-        Hide-CalendarWindow
+        Send-CalendarWindowToTray
 
         if (-not $script:TrayTipShown) {
 
@@ -746,7 +791,7 @@ $script:Window.Add_StateChanged({
         [Windows.WindowState]::Minimized
     ) {
 
-        Hide-CalendarWindow
+        $script:Window.ShowInTaskbar = $false
 
         if (-not $script:TrayTipShown) {
 
@@ -760,6 +805,7 @@ $script:Window.Add_StateChanged({
                 [System.Windows.Forms.ToolTipIcon]::Info
 
             $script:TrayIcon.ShowBalloonTip(3000)
+
             $script:TrayTipShown = $true
         }
     }
@@ -776,12 +822,15 @@ $script:Window.Add_StateChanged({
         }
     })
 
-    try {
+   try {
 
-    # Application.Run owns the WPF message loop. Because ShutdownMode
-    # is OnExplicitShutdown, hiding the window does not end the script.
+    # Display the main window before starting the application
+    # message loop. OnExplicitShutdown decouples application
+    # lifetime from window visibility.
 
-    [void]$script:Application.Run($script:Window)
+    $script:Window.Show()
+
+    [void]$script:Application.Run()
 
 }
 finally {
