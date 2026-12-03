@@ -33,7 +33,7 @@
     STA = Single-Threaded Apartment
 
     V1.0 3-Dec-2026
-    GitHub Link:
+    GitHub Link: https://github.com/12Knocksinna/Office365itpros/blob/master/Run-CompanionCalendarApp.PS1
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -114,11 +114,7 @@ function Get-CalendarEvents {
 
     # function to return the calendar events for today. The function uses Microsoft Graph to get the events for the signed-in user. 
     # The function returns a list of custom objects with the following properties:
-    # Get the time zone that Outlook uses for the signed-in user. This is used to request calendar events in the correct time zone.
-    $Script:User = Get-MgUser -UserId (Get-MgContext).Account
-    $script:GraphTimeZone = Get-OutlookTimeZone
-    # Write-Host ("Outlook time zone: {0}" -f $script:GraphTimeZone)
-
+        
     $Today    = (Get-Date).Date
     $Tomorrow = $Today.AddDays(1)
 
@@ -176,26 +172,33 @@ function Get-CalendarEvents {
 # -----------------------------------------------------------------------------
 
 function Show-CalendarWindow {
+
     if ($null -eq $script:Window) {
         return
     }
 
+    $script:Window.ShowInTaskbar = $true
     $script:Window.Show()
+    $script:Window.WindowState = [Windows.WindowState]::Normal
 
-    if ($script:Window.WindowState -eq [Windows.WindowState]::Minimized) {
-        $script:Window.WindowState = [Windows.WindowState]::Normal
-    }
+    [void]$script:Window.Activate()
 
-    $script:Window.Activate() | Out-Null
+    # Briefly toggling Topmost helps bring a restored WPF
+    # window in front of other windows.
     $script:Window.Topmost = $true
     $script:Window.Topmost = $false
-    $script:Window.Focus() | Out-Null
+
+    [void]$script:Window.Focus()
 }
 
 function Hide-CalendarWindow {
-    if ($null -ne $script:Window) {
-        $script:Window.Hide()
+
+    if ($null -eq $script:Window) {
+        return
     }
+
+    $script:Window.ShowInTaskbar = $false
+    $script:Window.Hide()
 }
 
 function Stop-CalendarCompanion {
@@ -466,15 +469,12 @@ function Update-Calendar {
         $DisplayEvents = @( $ActiveEvents | Where-Object {
                     $_.IsAllDay -or
                     $_.End -gt $Now -or
-                    (
-                        $null -ne $PreviousEvent -and
-                        $_.Id -eq $PreviousEvent.Id
-                    )
+                    ( $null -ne $PreviousEvent -and $_.Id -eq $PreviousEvent.Id)
                 } |  Sort-Object  @{ Expression = { if ($_.IsAllDay) { 0 } else { 1 } } },Start, End
         )
 
         $script:EventPanel.Children.Clear()
-        $script:NextEventStart  = $null
+        $script:NextEventStart  = $null 
         $script:CountdownText   = $null
         $script:NextStateChange = $null
         $script:DateHeading.Text = Get-Date -Format 'dddd, MMMM d'
@@ -503,12 +503,7 @@ function Update-Calendar {
                     $CalendarEvent.Id -eq $PreviousEvent.Id
                 )
 
-                $Control = New-EventControl `
-                    -CalendarEvent $CalendarEvent `
-                    -Now $Now `
-                    -IsCurrent:$IsCurrent `
-                    -IsNext:$IsNext `
-                    -IsPrevious:$IsPrevious
+                $Control = New-EventControl -CalendarEvent $CalendarEvent -Now $Now -IsCurrent:$IsCurrent -IsNext:$IsNext -IsPrevious:$IsPrevious
 
                 [void]$script:EventPanel.Children.Add($Control)
             }
@@ -590,6 +585,13 @@ function Start-CalendarCompanion {
     param()
 
     Connect-MgGraph -Scopes 'Calendars.Read', 'MailboxSettings.Read' -NoWelcome
+
+    # This line is only necessary if using the Microsoft Graph PowerShell SDK.
+    # $Script:User = Get-MgUser -UserId (Get-MgContext).Account
+
+    # Get the time zone that Outlook uses for the signed-in user. This is used to request calendar events in the correct time zone.
+    $script:GraphTimeZone = Get-OutlookTimeZone
+    # Write-Host ("Outlook time zone: {0}" -f $script:GraphTimeZone)
 
     $Xaml = @"
 <Window
@@ -720,15 +722,30 @@ function Start-CalendarCompanion {
         }
     })
 
-    $script:Window.Add_StateChanged({
-        if (
-            $script:Window.WindowState -eq
-            [Windows.WindowState]::Minimized
-        ) {
-            Hide-CalendarWindow
-        }
-    })
+   $script:Window.Add_StateChanged({
 
+    if (
+        $script:Window.WindowState -eq
+        [Windows.WindowState]::Minimized
+    ) {
+        Hide-CalendarWindow
+
+        if (-not $script:TrayTipShown) {
+
+            $script:TrayIcon.BalloonTipTitle =
+                'PowerShell Calendar Companion'
+
+            $script:TrayIcon.BalloonTipText =
+                'Calendar Companion is still running in the notification area.'
+
+            $script:TrayIcon.BalloonTipIcon =
+                [System.Windows.Forms.ToolTipIcon]::Info
+
+            $script:TrayIcon.ShowBalloonTip(3000)
+            $script:TrayTipShown = $true
+        }
+    }
+})
     # Waiting for ContentRendered makes Refreshing... and the initial request
     # visible instead of delaying the first appearance of the window.
     $script:Window.Add_ContentRendered({
