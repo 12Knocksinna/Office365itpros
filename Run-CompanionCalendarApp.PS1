@@ -2,10 +2,11 @@
 
 <#
 .SYNOPSIS
-    A small, read-only Microsoft 365 calendar companion for Windows. Created with the help of Microsoft Copilot to demmonstrate
-    How to use Microsoft Graph with PowerShell to build a WPF application that shows today's appointments in a window, highlights 
-    current and next meetings, provides a live countdown, displays time-sensitive Join buttons, hides older completed meetings, 
-    and minimizes to the notification area.
+
+A small, read-only Microsoft 365 calendar companion for Windows. Created with the help of Microsoft Copilot to demonstrate 
+how PowerShell can use Microsoft Graph and WPF to build an application that displays today's appointments, highlights current a
+nd upcoming meetings, provides a live countdown, displays time-sensitive Join buttons, hides older completed meetings, 
+and minimizes to the Windows notification area.
 
 .DESCRIPTION
     Uses Microsoft Graph with Calendars.Read to show today's appointments in
@@ -85,6 +86,7 @@ $script:IsRefreshing        = $false
 $script:ExitRequested       = $false
 $script:TrayTipShown        = $false
 $script:ApplicationStarted  = $false
+$script:Application = $null
 
 # -----------------------------------------------------------------------------
 # Microsoft Graph
@@ -177,14 +179,12 @@ function Show-CalendarWindow {
         return
     }
 
+    $script:Window.WindowState = [Windows.WindowState]::Normal
     $script:Window.ShowInTaskbar = $true
     $script:Window.Show()
-    $script:Window.WindowState = [Windows.WindowState]::Normal
 
     [void]$script:Window.Activate()
 
-    # Briefly toggling Topmost helps bring a restored WPF
-    # window in front of other windows.
     $script:Window.Topmost = $true
     $script:Window.Topmost = $false
 
@@ -202,6 +202,7 @@ function Hide-CalendarWindow {
 }
 
 function Stop-CalendarCompanion {
+
     $script:ExitRequested = $true
 
     if ($null -ne $script:CountdownTimer) {
@@ -218,6 +219,10 @@ function Stop-CalendarCompanion {
 
     if ($null -ne $script:Window) {
         $script:Window.Close()
+    }
+
+    if ($null -ne $script:Application) {
+        $script:Application.Shutdown()
     }
 }
 
@@ -584,6 +589,12 @@ function Start-CalendarCompanion {
     [CmdletBinding()]
     param()
 
+    $script:Application = [Windows.Application]::new()
+
+    # Hiding or closing the WPF window must not terminate the
+    # application. Exit is controlled by the notification-area menu.
+    $script:Application.ShutdownMode = [Windows.ShutdownMode]::OnExplicitShutdown
+
     Connect-MgGraph -Scopes 'Calendars.Read', 'MailboxSettings.Read' -NoWelcome
 
     # This line is only necessary if using the Microsoft Graph PowerShell SDK.
@@ -704,30 +715,11 @@ function Start-CalendarCompanion {
     # Closing or minimizing hides the window. Exit is available from the tray
     # menu so the notification-area process remains deliberate and predictable.
     $script:Window.Add_Closing({
-        param($AppSender, $AppEventArgs)
+    param($AppSender, $AppEventArgs)
 
-        if (-not $script:ExitRequested) {
-            $AppEventArgs.Cancel = $true
-            Hide-CalendarWindow
+    if (-not $script:ExitRequested) {
 
-            if (-not $script:TrayTipShown) {
-                $script:TrayIcon.BalloonTipTitle = 'PowerShell Calendar Companion'
-                $script:TrayIcon.BalloonTipText =
-                    'PowerShell Calendar Companion is still running in the notification area.'
-                $script:TrayIcon.BalloonTipIcon =
-                    [System.Windows.Forms.ToolTipIcon]::Info
-                $script:TrayIcon.ShowBalloonTip(3000)
-                $script:TrayTipShown = $true
-            }
-        }
-    })
-
-   $script:Window.Add_StateChanged({
-
-    if (
-        $script:Window.WindowState -eq
-        [Windows.WindowState]::Minimized
-    ) {
+        $AppEventArgs.Cancel = $true
         Hide-CalendarWindow
 
         if (-not $script:TrayTipShown) {
@@ -736,7 +728,7 @@ function Start-CalendarCompanion {
                 'PowerShell Calendar Companion'
 
             $script:TrayIcon.BalloonTipText =
-                'Calendar Companion is still running in the notification area.'
+                'PowerShell Calendar Companion is still running in the notification area.'
 
             $script:TrayIcon.BalloonTipIcon =
                 [System.Windows.Forms.ToolTipIcon]::Info
@@ -746,6 +738,33 @@ function Start-CalendarCompanion {
         }
     }
 })
+
+$script:Window.Add_StateChanged({
+
+    if (
+        $script:Window.WindowState -eq
+        [Windows.WindowState]::Minimized
+    ) {
+
+        Hide-CalendarWindow
+
+        if (-not $script:TrayTipShown) {
+
+            $script:TrayIcon.BalloonTipTitle =
+                'PowerShell Calendar Companion'
+
+            $script:TrayIcon.BalloonTipText =
+                'PowerShell Calendar Companion is still running in the notification area.'
+
+            $script:TrayIcon.BalloonTipIcon =
+                [System.Windows.Forms.ToolTipIcon]::Info
+
+            $script:TrayIcon.ShowBalloonTip(3000)
+            $script:TrayTipShown = $true
+        }
+    }
+})
+
     # Waiting for ContentRendered makes Refreshing... and the initial request
     # visible instead of delaying the first appearance of the window.
     $script:Window.Add_ContentRendered({
@@ -758,23 +777,33 @@ function Start-CalendarCompanion {
     })
 
     try {
-        [void]$script:Window.ShowDialog()
+
+    # Application.Run owns the WPF message loop. Because ShutdownMode
+    # is OnExplicitShutdown, hiding the window does not end the script.
+
+    [void]$script:Application.Run($script:Window)
+
+}
+finally {
+
+    if ($null -ne $script:CountdownTimer) {
+        $script:CountdownTimer.Stop()
     }
-    finally {
-        if ($null -ne $script:CountdownTimer) {
-            $script:CountdownTimer.Stop()
-        }
-        if ($null -ne $script:AutomaticTimer) {
-            $script:AutomaticTimer.Stop()
-        }
-        if ($null -ne $script:TrayIcon) {
-            $script:TrayIcon.Visible = $false
-            $script:TrayIcon.Dispose()
-        }
-        if ($null -ne $TrayMenu) {
-            $TrayMenu.Dispose()
-        }
+
+    if ($null -ne $script:AutomaticTimer) {
+        $script:AutomaticTimer.Stop()
     }
+
+    if ($null -ne $script:TrayIcon) {
+        $script:TrayIcon.Visible = $false
+        $script:TrayIcon.Dispose()
+    }
+
+    if ($null -ne $TrayMenu) {
+        $TrayMenu.Dispose()
+    }
+}
+   
 }
 
 # And off we go...
