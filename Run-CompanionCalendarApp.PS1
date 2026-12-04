@@ -540,28 +540,19 @@ function Update-Calendar {
             Sort-Object |
             Select-Object -First 1
 
-        $script:LastRefreshText.Text =
-            'Updated {0:HH:mm}' -f (Get-Date)
+        $script:LastRefreshText.Text = 'Updated {0:HH:mm}' -f (Get-Date)
         $script:LastRefreshText.Foreground = 'DimGray'
 
-        Write-Host (
-            'Calendar refresh ({0}): showing {1} of {2} active event(s)' -f
-            $Reason,
-            $DisplayEvents.Count,
-            $ActiveEvents.Count
-        )
+        Write-Host ('Calendar refresh ({0}): showing {1} of {2} active event(s)' -f
+            $Reason, $DisplayEvents.Count, $ActiveEvents.Count )
     }
     catch {
-        $script:LastRefreshText.Text =
-            'Refresh failed {0:HH:mm}' -f (Get-Date)
+        $script:LastRefreshText.Text = 'Refresh failed {0:HH:mm}' -f (Get-Date)
         $script:LastRefreshText.Foreground = 'Firebrick'
 
         if ($script:EventPanel.Children.Count -eq 0) {
             $ErrorText = [Windows.Controls.TextBlock]::new()
-            $ErrorText.Text = (
-                "Unable to retrieve calendar events. {0}" -f
-                $_.Exception.Message
-            )
+            $ErrorText.Text = ("Unable to retrieve calendar events. {0}" -f $_.Exception.Message)            
             $ErrorText.Foreground = 'Firebrick'
             $ErrorText.TextWrapping = 'Wrap'
             [void]$script:EventPanel.Children.Add($ErrorText)
@@ -575,10 +566,7 @@ function Update-Calendar {
         $script:RefreshButton.IsEnabled = $true
         $script:IsRefreshing = $false
 
-        Write-Host (
-            'Calendar refresh: {0:N2} seconds' -f
-            $RefreshTimer.Elapsed.TotalSeconds
-        )
+        Write-Host ('Calendar refresh: {0:N2} seconds' -f $RefreshTimer.Elapsed.TotalSeconds)
     }
 }
 
@@ -682,80 +670,44 @@ function Start-CalendarCompanion {
         Update-Calendar -Reason 'automatic refresh'
     })
 
-# Notification-area icon.
-# Notification-area icon.
+    # Notification-area icon.
 
-$script:TrayIcon = [System.Windows.Forms.NotifyIcon]::new()
-$script:TrayIcon.Icon =
-    [System.Drawing.SystemIcons]::Application
-$script:TrayIcon.Text =
-    'PowerShell Calendar Companion'
+    $script:TrayIcon = [System.Windows.Forms.NotifyIcon]::new()
+    $script:TrayIcon.Icon = [System.Drawing.SystemIcons]::Application
+    $script:TrayIcon.Text = 'PowerShell Calendar Companion'
 
-# Build the notification-area menu.
+    # Build the notification-area menu.
 
-$TrayMenu =
-    [System.Windows.Forms.ContextMenuStrip]::new()
+    $TrayMenu = [System.Windows.Forms.ContextMenuStrip]::new()
+    $OpenItem = [System.Windows.Forms.ToolStripMenuItem]::new('Open Calendar')  
+    $RefreshItem = [System.Windows.Forms.ToolStripMenuItem]::new('Refresh')
+    $ExitItem = [System.Windows.Forms.ToolStripMenuItem]::new('Exit')
 
-$OpenItem =
-    [System.Windows.Forms.ToolStripMenuItem]::new(
-        'Open Calendar'
-    )
+    $OpenItem.Add_Click({Show-CalendarWindow})
+    $RefreshItem.Add_Click({Update-Calendar -Reason 'notification-area refresh'})
+    $ExitItem.Add_Click({Stop-CalendarCompanion})
 
-$RefreshItem =
-    [System.Windows.Forms.ToolStripMenuItem]::new(
-        'Refresh'
-    )
+    [void]$TrayMenu.Items.Add($OpenItem)
+    [void]$TrayMenu.Items.Add($RefreshItem)
+    [void]$TrayMenu.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
+    [void]$TrayMenu.Items.Add($ExitItem)
 
-$ExitItem =
-    [System.Windows.Forms.ToolStripMenuItem]::new(
-        'Exit'
-    )
+    # Restore the window by double-clicking the notification icon.
 
-$OpenItem.Add_Click({
-    Show-CalendarWindow
-})
+    $script:TrayIcon.Add_DoubleClick({Show-CalendarWindow})
 
-$RefreshItem.Add_Click({
-    Update-Calendar -Reason 'notification-area refresh'
-})
-
-$ExitItem.Add_Click({
-    Stop-CalendarCompanion
-})
-
-[void]$TrayMenu.Items.Add($OpenItem)
-[void]$TrayMenu.Items.Add($RefreshItem)
-
-[void]$TrayMenu.Items.Add(
-    [System.Windows.Forms.ToolStripSeparator]::new()
-)
-
-[void]$TrayMenu.Items.Add($ExitItem)
-
-# Restore the window by double-clicking the notification icon.
-
-$script:TrayIcon.Add_DoubleClick({
-    Show-CalendarWindow
-})
-
-# Explicitly display the menu on a right-button release.
-# This avoids relying on NotifyIcon.ContextMenuStrip to
+# Explicitly display the menu on a right-button release. This avoids relying on NotifyIcon.ContextMenuStrip to
 # display the menu automatically.
 
-$script:TrayIcon.Add_MouseUp({
+    $script:TrayIcon.Add_MouseUp({
     param($AppSender, $AppEventArgs)
 
-    if (
-        $AppEventArgs.Button -eq
-        [System.Windows.Forms.MouseButtons]::Right
-    ) {
-        $TrayMenu.Show(
-            [System.Windows.Forms.Cursor]::Position
-        )
+    If ($AppEventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
+        $TrayMenu.Show([System.Windows.Forms.Cursor]::Position)
     }
 })
 
-$script:TrayIcon.Visible = $true
+    $script:TrayIcon.Visible = $true
 
     # Closing or minimizing hides the window. Exit is available from the tray
     # menu so the notification-area process remains deliberate and predictable.
@@ -769,43 +721,26 @@ $script:TrayIcon.Visible = $true
 
         if (-not $script:TrayTipShown) {
 
-            $script:TrayIcon.BalloonTipTitle =
-                'PowerShell Calendar Companion'
-
-            $script:TrayIcon.BalloonTipText =
-                'PowerShell Calendar Companion is still running in the notification area.'
-
-            $script:TrayIcon.BalloonTipIcon =
-                [System.Windows.Forms.ToolTipIcon]::Info
-
+          $script:TrayIcon.BalloonTipTitle = 'PowerShell Calendar Companion'
+            $script:TrayIcon.BalloonTipText = 'PowerShell Calendar Companion is still running in the notification area.'
+            $script:TrayIcon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
             $script:TrayIcon.ShowBalloonTip(3000)
             $script:TrayTipShown = $true
         }
     }
 })
 
-$script:Window.Add_StateChanged({
+    $script:Window.Add_StateChanged({
 
-    if (
-        $script:Window.WindowState -eq
-        [Windows.WindowState]::Minimized
-    ) {
+    if ($script:Window.WindowState -eq [Windows.WindowState]::Minimized) {
 
         $script:Window.ShowInTaskbar = $false
 
         if (-not $script:TrayTipShown) {
-
-            $script:TrayIcon.BalloonTipTitle =
-                'PowerShell Calendar Companion'
-
-            $script:TrayIcon.BalloonTipText =
-                'PowerShell Calendar Companion is still running in the notification area.'
-
-            $script:TrayIcon.BalloonTipIcon =
-                [System.Windows.Forms.ToolTipIcon]::Info
-
+            $script:TrayIcon.BalloonTipTitle = 'PowerShell Calendar Companion'
+            $script:TrayIcon.BalloonTipText = 'PowerShell Calendar Companion is still running in the notification area.'
+            $script:TrayIcon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
             $script:TrayIcon.ShowBalloonTip(3000)
-
             $script:TrayTipShown = $true
         }
     }
@@ -823,17 +758,11 @@ $script:Window.Add_StateChanged({
     })
 
    try {
-
-    # Display the main window before starting the application
-    # message loop. OnExplicitShutdown decouples application
+    # Display the main window before starting the application message loop. OnExplicitShutdown decouples application
     # lifetime from window visibility.
-
     $script:Window.Show()
-
     [void]$script:Application.Run()
-
-}
-finally {
+} finally {
 
     if ($null -ne $script:CountdownTimer) {
         $script:CountdownTimer.Stop()
