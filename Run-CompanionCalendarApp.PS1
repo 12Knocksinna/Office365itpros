@@ -31,7 +31,7 @@ notification area. Use Exit from the notification-area menu to terminate the app
 
     STA = Single-Threaded Apartment
 
-    V1.0 3-Dec-2026
+    V1.1 5-Dec-2026
     GitHub Link: https://github.com/12Knocksinna/Office365itpros/blob/master/Run-CompanionCalendarApp.PS1
 #>
 
@@ -84,13 +84,15 @@ $script:IsRefreshing        = $false
 $script:ExitRequested       = $false
 $script:TrayTipShown        = $false
 $script:ApplicationStarted  = $false
-$script:Application = $null
+$script:Application         = $null
 
 # -----------------------------------------------------------------------------
 # Microsoft Graph
 # -----------------------------------------------------------------------------
 
 function Get-OutlookTimeZone {
+
+    # get signed-in user's Outlook time zone using Microsoft Graph. If the request fails, fall back to the local Windows time zone.
 
     try {
         $TimeZone = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/me/mailboxSettings/timeZone"
@@ -110,21 +112,33 @@ function Get-OutlookTimeZone {
 
 function Get-CalendarEvents {
     [CmdletBinding()]
-    param()
+    param(
+        [Parameter(Mandatory)]
+        [datetime]$Date
+    )
 
-    # function to return the calendar events for today. The function uses Microsoft Graph to get the events for the signed-in user. 
-    # The function returns a list of custom objects with the following properties:
+    # function to return the calendar events for the selected date, which can change as the user navigates through the calendar.
         
-    $Today    = (Get-Date).Date
-    $Tomorrow = $Today.AddDays(1)
+    $StartDate = $Date.Date
+    $EndDate = $StartDate.AddDays(1)
 
-    $Start = [Uri]::EscapeDataString($Today.ToString('yyyy-MM-ddTHH:mm:ss'))
-    $End = [Uri]::EscapeDataString($Tomorrow.ToString('yyyy-MM-ddTHH:mm:ss'))
-    $Filter = "?startDateTime=$Start&endDateTime=$End&`$top=100&`$orderby=start/dateTime&`$select=id,subject,start,end,location,isOnlineMeeting,onlineMeeting,isAllDay,isCancelled"
+    $Start = [Uri]::EscapeDataString($StartDate.ToString('yyyy-MM-ddTHH:mm:ss'))
+    $End = [Uri]::EscapeDataString($EndDate.ToString('yyyy-MM-ddTHH:mm:ss'))
+
+    # Graph API filter to find events for the selected date and return the relevant properties. 
+    # The filter uses the start and end date/time to find events that occur within the specified range. 
+    # The $top parameter limits the number of events returned to 100, and the $orderby parameter sorts the events by their start date/time. 
+    #The $select parameter specifies which properties to return for each event.
+    $Filter = ('?startDateTime={0}&endDateTime={1}&$top=100&$orderby=start/dateTime&$select={2}' -f
+        $Start,$End,'id,subject,start,end,location,isOnlineMeeting,onlineMeeting,isAllDay,isCancelled')
 
     $Uri =  ("https://graph.microsoft.com/v1.0/me/calendarView{0}" -f $Filter)
            
     $Headers = @{Prefer = 'outlook.timezone="{0}"' -f $script:GraphTimeZone}
+    # Debug line
+    Write-Host ('Graph calendar range: {0:yyyy-MM-dd HH:mm:ss} through {1:yyyy-MM-dd HH:mm:ss}' -f
+       $StartDate, $EndDate) -ForegroundColor Yellow
+    Write-Host "Graph URI: $Uri" -ForegroundColor DarkGray
 
     $GraphTimer = [System.Diagnostics.Stopwatch]::StartNew()
     $Results = [System.Collections.Generic.List[object]]::new()
@@ -451,63 +465,57 @@ function Update-Calendar {
     $script:RefreshButton.Content = 'Refreshing...'
 
     # Force WPF to show the status before the synchronous Graph request.
-  if ($script:Window.IsVisible) {
-
-    $script:Window.Dispatcher.Invoke(
-        [Windows.Threading.DispatcherPriority]::Render,
-        [Action]{}
+    If ($script:Window.IsVisible) {
+        $script:Window.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Render, [Action]{}
     )
 }
     try {
-        $Events = @(Get-CalendarEvents)
+        [array]$Events = Get-CalendarEvents -Date $script:SelectedDate
         $Now = Get-Date
+        $ViewingToday = ($script:SelectedDate.Date -eq $Now.Date)
 
         $ActiveEvents = @($Events | Where-Object { -not $_.IsCancelled } | Sort-Object Start, End  )
 
         $TimedEvents = @($ActiveEvents | Where-Object { -not $_.IsAllDay } )
 
-        $NextEvent = $TimedEvents |  Where-Object { $_.Start -gt $Now } | Sort-Object Start, End | Select-Object -First 1
-
-        $PreviousEvent = $TimedEvents | Where-Object { $_.End -le $Now } | Sort-Object End -Descending | Select-Object -First 1
-
         # Show all-day events, current meetings, all future meetings, and only
         # the most recently completed meeting. Older completed events disappear.
-        $DisplayEvents = @( $ActiveEvents | Where-Object {
-                    $_.IsAllDay -or
-                    $_.End -gt $Now -or
-                    ( $null -ne $PreviousEvent -and $_.Id -eq $PreviousEvent.Id)
-                } |  Sort-Object  @{ Expression = { if ($_.IsAllDay) { 0 } else { 1 } } },Start, End
-        )
+
+        If ($ViewingToday) {
+           $NextEvent = $TimedEvents |
+            Where-Object { $_.Start -gt $Now } | Sort-Object Start, End | Select-Object -First 1
+
+            $PreviousEvent = $TimedEvents | Where-Object { $_.End -le $Now } | Sort-Object End -Descending
+              | Select-Object -First 1
+
+            $DisplayEvents = @($ActiveEvents | Where-Object {
+                $_.IsAllDay -or $_.End -gt $Now -or ($null -ne $PreviousEvent -and $_.Id -eq $PreviousEvent.Id) } |
+            Sort-Object @{ Expression = { If ($_.IsAllDay) { 0 } Else { 1 }}}, Start, End )
+       } Else {
+
+          # When browsing another day, show everything for that day.
+          $NextEvent = $null
+          $PreviousEvent = $null
+
+          $DisplayEvents = @($ActiveEvents | Sort-Object @{Expression = {If ($_.IsAllDay) { 0 } Else { 1 }}}, Start, End )
+       }
 
         $script:EventPanel.Children.Clear()
         $script:NextEventStart  = $null 
         $script:CountdownText   = $null
         $script:NextStateChange = $null
-        $script:DateHeading.Text = Get-Date -Format 'dddd, MMMM d'
+        $script:DateHeading.Text = $script:SelectedDate.ToString('dddd, MMMM d')
 
-        if ($DisplayEvents.Count -eq 0) {
+        If ($DisplayEvents.Count -eq 0) {
             $Text = [Windows.Controls.TextBlock]::new()
             $Text.Text = 'Nothing else on the calendar.'
             $Text.FontSize = 14
             [void]$script:EventPanel.Children.Add($Text)
-        }
-        else {
-            foreach ($CalendarEvent in $DisplayEvents) {
-                $IsCurrent = (
-                    -not $CalendarEvent.IsAllDay -and
-                    $Now -ge $CalendarEvent.Start -and
-                    $Now -lt $CalendarEvent.End
-                )
-
-                $IsNext = (
-                    $null -ne $NextEvent -and
-                    $CalendarEvent.Id -eq $NextEvent.Id
-                )
-
-                $IsPrevious = (
-                    $null -ne $PreviousEvent -and
-                    $CalendarEvent.Id -eq $PreviousEvent.Id
-                )
+        } Else {
+            ForEach ($CalendarEvent in $DisplayEvents) {
+                $IsCurrent = ($ViewingToday -and -not $CalendarEvent.IsAllDay -and $Now -ge $CalendarEvent.Start -and $Now -lt $CalendarEvent.End)
+                $IsNext = ($ViewingToday -and $null -ne $NextEvent -and $CalendarEvent.Id -eq $NextEvent.Id)
+                $IsPrevious = ($ViewingToday -and $null -ne $PreviousEvent -and $CalendarEvent.Id -eq $PreviousEvent.Id)
 
                 $Control = New-EventControl -CalendarEvent $CalendarEvent -Now $Now -IsCurrent:$IsCurrent -IsNext:$IsNext -IsPrevious:$IsPrevious
 
@@ -536,21 +544,18 @@ function Update-Calendar {
             }
         )
 
-        $script:NextStateChange = $Boundaries |
-            Sort-Object |
-            Select-Object -First 1
+        $script:NextStateChange = $Boundaries | Sort-Object | Select-Object -First 1
 
         $script:LastRefreshText.Text = 'Updated {0:HH:mm}' -f (Get-Date)
         $script:LastRefreshText.Foreground = 'DimGray'
 
-        Write-Host ('Calendar refresh ({0}): showing {1} of {2} active event(s)' -f
-            $Reason, $DisplayEvents.Count, $ActiveEvents.Count )
-    }
-    catch {
+        # Debug line to show how many events are being displayed and how many are active. This is useful for troubleshooting and performance monitoring, but you don't need to output the information.
+        Write-Host ('Calendar refresh ({0}): showing {1} of {2} active event(s)' -f $Reason, $DisplayEvents.Count, $ActiveEvents.Count )
+    } Catch {
         $script:LastRefreshText.Text = 'Refresh failed {0:HH:mm}' -f (Get-Date)
         $script:LastRefreshText.Foreground = 'Firebrick'
 
-        if ($script:EventPanel.Children.Count -eq 0) {
+        If ($script:EventPanel.Children.Count -eq 0) {
             $ErrorText = [Windows.Controls.TextBlock]::new()
             $ErrorText.Text = ("Unable to retrieve calendar events. {0}" -f $_.Exception.Message)            
             $ErrorText.Foreground = 'Firebrick'
@@ -574,14 +579,83 @@ function Update-Calendar {
 # UI and notification-area initialization
 # -----------------------------------------------------------------------------
 
+function Update-DateStrip {
+
+    $script:DateStrip.Children.Clear()
+
+    for ($i = 0; $i -lt 7; $i++) {
+
+        $Date = $script:StripStartDate.AddDays($i)
+
+        $Button = New-Object System.Windows.Controls.Button
+        $Button.Tag = $Date
+        $Button.Margin = '1'
+        $Button.Padding = '1'
+        $Button.BorderThickness = '1'
+        $Button.Cursor = 'Hand'
+
+        #
+        # Stack the weekday name above the date
+        #
+        $Content = New-Object System.Windows.Controls.StackPanel
+        $Content.HorizontalAlignment = 'Center'
+
+        $DayName = New-Object System.Windows.Controls.TextBlock
+        $DayName.Text = $Date.ToString('ddd')
+        $DayName.FontSize = 9
+        $DayName.HorizontalAlignment = 'Center'
+
+        $DayNumber = New-Object System.Windows.Controls.TextBlock
+        $DayNumber.Text = $Date.Day.ToString()
+        $DayNumber.FontSize = 15
+        $DayNumber.FontWeight = 'SemiBold'
+        $DayNumber.HorizontalAlignment = 'Center'
+
+        [void]$Content.Children.Add($DayName)
+        [void]$Content.Children.Add($DayNumber)
+
+        $Button.Content = $Content
+
+        #
+        # Highlight the selected date
+        #
+        if ($Date.Date -eq $script:SelectedDate.Date) {
+            $Button.Background = 'DodgerBlue'
+            $Button.Foreground = 'White'
+            $Button.BorderBrush = 'DodgerBlue'
+        }
+        else {
+            $Button.Background = 'Transparent'
+            $Button.Foreground = 'Black'
+            $Button.BorderBrush = 'Transparent'
+        }
+
+        #
+        # Select this date when clicked
+        #
+        $Button.Add_Click({
+            $script:SelectedDate = ([DateTime]$this.Tag).Date
+            Update-DateStrip
+            Update-Calendar -Reason 'date selected'
+        })
+
+        [void]$script:DateStrip.Children.Add($Button)
+    }
+
+   $script:MonthHeading.Text = $script:SelectedDate.ToString('MMMM yyyy')
+   $script:DateHeading.Text = $script:SelectedDate.ToString('dddd, MMMM d')
+}
+
 function Start-CalendarCompanion {
     [CmdletBinding()]
     param()
 
-    $script:Application = [Windows.Application]::new()
+    $script:Application = [Windows.Application]::Current
 
-    # Hiding or closing the WPF window must not terminate the
-    # application. Exit is controlled by the notification-area menu.
+    If ($null -eq $script:Application) {
+        $script:Application = [Windows.Application]::new() 
+    }
+
     $script:Application.ShutdownMode = [Windows.ShutdownMode]::OnExplicitShutdown
 
     Connect-MgGraph -Scopes 'Calendars.Read', 'MailboxSettings.Read' -NoWelcome
@@ -597,47 +671,105 @@ function Start-CalendarCompanion {
 <Window
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     Title="PowerShell Calendar Companion"
-    Height="560"
+    Height="620"
     Width="400"
-    MinHeight="360"
+    MinHeight="420"
     MinWidth="340"
     WindowStartupLocation="CenterScreen"
     ResizeMode="CanResizeWithGrip"
     ShowInTaskbar="True">
 
     <DockPanel Margin="12">
-        <Grid DockPanel.Dock="Top" Margin="0,0,0,12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
 
-            <TextBlock
-                Name="DateHeading"
-                Grid.Column="0"
-                FontSize="20"
-                FontWeight="SemiBold"
-                VerticalAlignment="Center" />
+    <!-- Calendar navigation area -->
+    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
 
-            <StackPanel Grid.Column="1" Margin="10,0,0,0">
-                <Button
-                    Name="RefreshButton"
-                    Content="Refresh"
-                    Padding="12,5" />
-                <TextBlock
-                    Name="LastRefreshText"
-                    Text="Not refreshed yet"
-                    FontSize="11"
-                    Foreground="DimGray"
-                    HorizontalAlignment="Center"
-                    Margin="0,3,0,0" />
-            </StackPanel>
-        </Grid>
+    <!-- Month heading and navigation buttons -->
+    <Grid Margin="0,0,0,5">
+    <Grid.ColumnDefinitions>
+    <ColumnDefinition Width="Auto" />
+    <ColumnDefinition Width="*" />
+    <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel Name="EventPanel" />
-        </ScrollViewer>
-    </DockPanel>
+    <Button
+    Name="PreviousDateButton"
+    Grid.Column="0"
+    Content="&lt;"
+    Width="28"
+    Height="26"
+    Padding="0"
+    FontSize="14"
+    ToolTip="Previous dates" />
+
+    <TextBlock
+    Name="MonthHeading"
+    Grid.Column="1"
+    HorizontalAlignment="Center"
+    VerticalAlignment="Center"
+    FontSize="14"
+    FontWeight="SemiBold" />
+
+    <Button
+    Name="NextDateButton"
+    Grid.Column="2"
+    Content="&gt;"
+    Width="28"
+    Height="26"
+    Padding="0"
+    FontSize="14"
+    ToolTip="Next dates" />
+    </Grid>
+
+    <!-- Seven-day date strip -->
+    <UniformGrid
+    Name="DateStrip"
+    Columns="7"
+    Rows="1"
+    Margin="0,2,0,8" />
+
+ <!-- Selected date and refresh controls -->
+    <Grid>
+    <Grid.ColumnDefinitions>
+    <ColumnDefinition Width="*" />
+    <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+
+    <TextBlock
+    Name="DateHeading"
+    Grid.Column="0"
+    FontSize="20"
+    FontWeight="SemiBold"
+    VerticalAlignment="Center" />
+
+    <StackPanel
+    Grid.Column="1"
+    Margin="10,0,0,0">
+
+    <Button
+    Name="RefreshButton"
+    Content="Refresh"
+    Padding="12,5" />
+
+    <TextBlock
+    Name="LastRefreshText"
+    Text="Not refreshed yet"
+    FontSize="11"
+    Foreground="DimGray"
+    HorizontalAlignment="Center"
+    Margin="0,3,0,0" />
+
+    </StackPanel>
+    </Grid>
+
+    </StackPanel>
+
+    <!-- Calendar events -->
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Name="EventPanel" />
+    </ScrollViewer>
+
+ </DockPanel>
 </Window>
 "@
 
@@ -648,27 +780,48 @@ function Start-CalendarCompanion {
     $script:LastRefreshText = $script:Window.FindName('LastRefreshText')
     $script:EventPanel      = $script:Window.FindName('EventPanel')
     $script:RefreshButton   = $script:Window.FindName('RefreshButton')
+    $script:DateStrip          = $script:Window.FindName('DateStrip')
+    $script:MonthHeading       = $script:Window.FindName('MonthHeading')
+    $script:PreviousDateButton = $script:Window.FindName('PreviousDateButton')
+    $script:NextDateButton     = $script:Window.FindName('NextDateButton')
 
+    $script:SelectedDate  = [DateTime]::Today
+    $script:StripStartDate = [DateTime]::Today.AddDays(-3)
+
+    Update-DateStrip
+
+    $script:PreviousDateButton.Add_Click({
+        $script:SelectedDate = $script:SelectedDate.AddDays(-1)
+        $script:StripStartDate = $script:SelectedDate.AddDays(-3)
+        Update-DateStrip
+        Update-Calendar -Reason 'previous date'
+    })
+
+    
+$script:NextDateButton.Add_Click({
+    $script:SelectedDate = $script:SelectedDate.AddDays(1)
+    $script:StripStartDate = $script:SelectedDate.AddDays(-3)
+
+    Update-DateStrip
+    Update-Calendar -Reason 'next date'
+
+})
     $script:RefreshButton.Add_Click({
         Update-Calendar -Reason 'manual refresh'
     })
 
     # Countdown/state timer: local UI updates plus immediate promotion at event
     # start and end boundaries.
-    $script:CountdownTimer =
-        [Windows.Threading.DispatcherTimer]::new()
+    $script:CountdownTimer = [Windows.Threading.DispatcherTimer]::new()
     $script:CountdownTimer.Interval = $script:CountdownRefresh
     $script:CountdownTimer.Add_Tick({
         Update-Countdown
     })
 
     # Separate five-minute timer for calendar changes made in Outlook.
-    $script:AutomaticTimer =
-        [Windows.Threading.DispatcherTimer]::new()
+    $script:AutomaticTimer = [Windows.Threading.DispatcherTimer]::new()
     $script:AutomaticTimer.Interval = $script:AutomaticRefresh
-    $script:AutomaticTimer.Add_Tick({
-        Update-Calendar -Reason 'automatic refresh'
-    })
+    $script:AutomaticTimer.Add_Tick({Update-Calendar -Reason 'automatic refresh' })
 
     # Notification-area icon.
 
@@ -719,9 +872,8 @@ function Start-CalendarCompanion {
         $AppEventArgs.Cancel = $true
         Send-CalendarWindowToTray
 
-        if (-not $script:TrayTipShown) {
-
-          $script:TrayIcon.BalloonTipTitle = 'PowerShell Calendar Companion'
+        If (-not $script:TrayTipShown) {
+            $script:TrayIcon.BalloonTipTitle = 'PowerShell Calendar Companion'
             $script:TrayIcon.BalloonTipText = 'PowerShell Calendar Companion is still running in the notification area.'
             $script:TrayIcon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
             $script:TrayIcon.ShowBalloonTip(3000)
@@ -736,7 +888,7 @@ function Start-CalendarCompanion {
 
         $script:Window.ShowInTaskbar = $false
 
-        if (-not $script:TrayTipShown) {
+        If (-not $script:TrayTipShown) {
             $script:TrayIcon.BalloonTipTitle = 'PowerShell Calendar Companion'
             $script:TrayIcon.BalloonTipText = 'PowerShell Calendar Companion is still running in the notification area.'
             $script:TrayIcon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
@@ -749,7 +901,7 @@ function Start-CalendarCompanion {
     # Waiting for ContentRendered makes Refreshing... and the initial request
     # visible instead of delaying the first appearance of the window.
     $script:Window.Add_ContentRendered({
-        if (-not $script:ApplicationStarted) {
+        If (-not $script:ApplicationStarted) {
             $script:ApplicationStarted = $true
             Update-Calendar -Reason 'initial load'
             $script:CountdownTimer.Start()
@@ -757,13 +909,11 @@ function Start-CalendarCompanion {
         }
     })
 
-   try {
-    # Display the main window before starting the application message loop. OnExplicitShutdown decouples application
-    # lifetime from window visibility.
+try {
     $script:Window.Show()
     [void]$script:Application.Run()
-} finally {
-
+}
+finally {
     if ($null -ne $script:CountdownTimer) {
         $script:CountdownTimer.Stop()
     }
