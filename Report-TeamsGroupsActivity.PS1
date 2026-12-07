@@ -25,7 +25,7 @@ $TempFile = [System.IO.Path]::GetTempFileName()
 Remove-Item -Path $TempFile -ErrorAction SilentlyContinue
 
 Get-MgReportTeamActivityDetail -Period D180 -Outfile $TempFile -ErrorAction SilentlyContinue
-[array]$TeamsData = Import-Csv -Path $TemplFile -ErrorAction SilentlyContinue
+[array]$TeamsData = Import-Csv -Path $TempFile -ErrorAction SilentlyContinue
 If ($null -eq $TeamsData ) {
     Write-Host "No Teams usage data found - continuing without Teams data"
     Return $Null
@@ -86,9 +86,11 @@ $CertificateThumbprint = 'Rqm8Q~Wvg46nd53hyP~ugLS.l4maIjfeeQEL2aG9'
 
 Connect-MgGraph -NoWelcome -AppId $AppId -TenantId $TenantId -CertificateThumbprint $CertificateThumbprint 
 
+Write-Host ("Teams and Groups Activity Report {0} starting up..." -f $Version)
 $WarningEmailDate = (Get-Date).AddDays(-365); $Today = (Get-Date)
 $TeamsEnabled = $False; $ObsoleteSPOGroups = 0; $ObsoleteEmailGroups = 0; $ArchivedTeams = 0
 $Version = "V6.0"
+$WarningEmailDate = (Get-Date).AddDays(-365)
 
 $RunDate = Get-Date -format 'dd-MMM-yyyy HH:mm'
 # Get tenant name and other details
@@ -112,12 +114,6 @@ $htmlhead="<html>
            <p><h3>Generated for " + $HeaderInfo + "</h3></p></div>"
 		
 Clear-Host
-Write-Host ("Teams and Groups Activity Report {0} starting up..." -f $Version)
-# Comment these lines out if you don't want the script to create a temp directory to store its output files
-$path = "C:\Temp"
-If(!(test-path $path)) {
-    New-Item -ItemType Directory -Force -Path $path | Out-Null 
-}
 
 $S1 = Get-Date #Start of processing
 [Int]$GroupsCount = 0; [int]$TeamsCount = 0
@@ -260,11 +256,16 @@ ForEach ($Group in $Groups) {
         $SPOFileCount = "N/A"
     } 
 
-   # Get Member and Guest member counts
-   $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Guest'"
-   $GuestMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get
-   $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Member'"
-   $GroupMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get
+    # Get Member and Guest member counts
+    $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Guest'"
+    $GuestMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get
+    $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Member'"
+    $GroupMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get
+    If ($G.resourceBehaviorOptions -eq "CalendarMemberReadOnly") {
+        $GroupType = "Yammer group" 
+    } Else {
+        $GroupType = "Outlook group"
+    }
    # Update list with group information
    $ReportLine = [PSCustomObject][Ordered]@{
         DisplayName      = $Group.DisplayName
@@ -283,6 +284,7 @@ ForEach ($Group in $Groups) {
         Visibility       = $Visibility
         Description      = $Description
         Label            = $GroupLabel 
+        GroupType        = $GroupType
     }
     $GroupsList.Add($ReportLine) 
 } 
@@ -290,7 +292,7 @@ ForEach ($Group in $Groups) {
 Write-Host "Getting information about team-enabled groups..."
 # Get Teams
 Try {
-    [array]$Teams = Get-MgTeam -All -ErrorAction Stop
+    [array]$Teams = Get-MgTeam -All -Property CreatedDateTime, Description, DisplayName, Id, IsArchived -ErrorAction Stop
     Write-Host ("Found {0} Teams out of {1} Microsoft 365 groups" -f $Teams.count, $Groups.count)
 } Catch {
     Write-Host "Error fetching Teams from the tenant - continuing without Teams data"
@@ -317,130 +319,113 @@ Write-Host ("Fetching data for {0} Microsoft 365 Groups took {1} seconds" -f $Gr
 $ProgDelta = 100/($Groups.Count); $CheckCount = 0; $GroupNumber = 0
 $Report = [System.Collections.Generic.List[Object]]::new() 
 $ReportFile = "c:\temp\GroupsActivityReport.html"
+[int]$ArchivedTeams = 0
 
 # Main loop
-ForEach ($G in $GroupsList ) { #Because we fetched the list of groups with a Graph call, the first thing is to get the group properties
+ForEach ($G in $GroupsList ) { 
     $GroupNumber++
+    $GroupType = $G.GroupType
     $DisplayName = $G.DisplayName
     $SPOStatus = "SPO: OK"; $MailboxStatus = "Mbx: OK"; $TeamsStatus = "Teams: OK"
     $GroupStatus = $DisplayName + " ["+ $GroupNumber +"/" + $Groups.Count + "]"
     Write-Progress -Activity "Analyzing and reporting group" -Status $GroupStatus -PercentComplete $CheckCount
     $CheckCount += $ProgDelta;  $ObsoleteReportLine = $DisplayName
-    $NumberWarnings = 0;   $NumberofChats = 0;  $TeamsChatData = $Null;  $TeamsEnabled = $False;  [string]$LastItemAddedtoTeams = "N/A";  $ObsoleteReportLine = $Null
+    
+    $NumberWarnings = 0;   $NumberofChats = 0;  $TeamsEnabled = $False;  [string]$LastItemAddedtoTeams = "N/A";  $ObsoleteReportLine = $Null
      
     # Group Age
     $GroupAge = (New-TimeSpan -Start $G.WhenCreated -End $Today).Days
-# Team-enabled or not?
-$GroupIsTeamEnabled = $False
-If ($TeamsHash.ContainsKey($G.ObjectId) -eq $True) {$GroupIsTeamEnabled = $True}
-
- If ($GroupIsTeamEnabled -eq $False) { # Not a Teams-enabled group, so look at the Inbox etc.
- # Fetch information about activity in the Inbox folder of the group mailbox  
- Try {  
-   [array]$Data = (Get-ExoMailboxFolderStatistics -Identity $G.ObjectId -IncludeOldestAndNewestITems -FolderScope Inbox -ErrorAction SilentlyContinue) }
-   Catch {
-      Write-Host ("Can't read information from the group mailbox for {0} - continuing." -f $G.DisplayName)
-      $Data = $Null
-   }
-   If ([string]::IsNullOrEmpty($Data.NewestItemReceivedDate)) {
-       $LastConversation = "No items found"
-       $NumberConversations = 0
-   } Else {
-     Try {
-        $LastConversation = Get-Date ($Data.NewestItemReceivedDate) -Format 'dd-MMM-yyyy HH:mm'
-        $NumberConversations = $Data.ItemsInFolder }
-     Catch [System.Management.Automation.ParameterBindingException] {
-       # Caused by the Exo cmdlets returning bad dates, so we need to do this...
-        [string]$LastDate = $Data.NewestItemReceivedDate[0]
-        [datetime]$LastDateConversation = $LastDate
-        $LastConversation = Get-Date($LastDateConversation) -format 'dd-MMM-yyyy HH:mm'
-        [string]$NumberConversations = $Data.ItemsInfolder[0].toString()
-            $Error.Clear()
-        } Catch {
-            Write-Host "Error converting date values"
-     }
-   }
-
-    If ($G.resourceBehaviorOptions -eq "CalendarMemberReadOnly") {
-     $LastConversation = "Yammer group" }
-
-   If ($LastConversation -le $WarningEmailDate) {
-      # Write-Host "Last conversation item created in" $G.DisplayName "was" $LastConversation "-> Obsolete?"
-      $ObsoleteReportLine = ("Last Outlook conversation dated {0}." -f $LastConversation)
-      $MailboxStatus = "Group Inbox Not Recently Used"
-      $ObsoleteEmailGroups++
-      $NumberWarnings++ 
-    } Else { # Some conversations exist - but if there are fewer than 20, we should flag this...
-        If ($NumberConversations -lt 20) {
-           $ObsoleteReportLine = $ObsoleteReportLine + "Only " + $NumberConversations + " Outlook conversation item(s) found."
-           $MailboxStatus = "Low number of conversations"
-           $NumberWarnings++
-        }
+    # Team-enabled or not?
+    $GroupIsTeamEnabled = $False
+    If ($TeamsHash.ContainsKey($G.ObjectId) -eq $True) {
+        $GroupIsTeamEnabled = $True
     }
-  } # End If
-  Else { # It's a team-enabled group, so we don't need to check the mailbox and so populate the values appropriately
-     $LastConversation = "Teams-enabled group"
-     $NumberConversations = "N/A" 
-  } #End Else
+
+    If ($GroupIsTeamEnabled -eq $False) { # Not a Teams-enabled group, so look at the Inbox etc.
+    # Fetch information about activity in the Inbox folder of the group mailbox  
+        Try {  
+            [array]$Conversations = Get-MgGroupConversation -GroupId $G.ObjectId -All
+        } Catch {
+            Write-Host ("Can't read conversations from the group mailbox for {0} - continuing." -f $G.DisplayName)
+            $Conversations = $Null
+        }
+        If ($Conversations.count -eq 0) {
+            $LastConversationOutput = "No items found"
+            [System.Nullable[datetime]]$LastConversation = $null
+            $NumberConversations = 0
+        } Else {
+            $NewestItem = $Conversations | Select-Object -First 1
+            $NumberConversations = $Conversations.count
+            $LastConversation = $NewestItem.LastDeliveredDateTime    
+            $LastConversationOutput = Get-Date $LastConversation -format 'dd-MMM-yyyy HH:mm'   
+        }
+    
+        If ($LastConversation -le $WarningEmailDate) {
+            # Write-Host "Last conversation item created in" $G.DisplayName "was" $LastConversation "-> Obsolete?"
+            $ObsoleteReportLine = ("Last Outlook conversation dated {0}." -f $LastConversation)
+            $MailboxStatus = "Group Inbox Not Recently Used"
+            $ObsoleteEmailGroups++
+            $NumberWarnings++ 
+        } Else { # Some conversations exist - but if there are fewer than 20, we should flag this...
+            If ($NumberConversations -lt 20) {
+                $ObsoleteReportLine = $ObsoleteReportLine + "Only " + $NumberConversations + " Outlook conversation item(s) found."
+                $MailboxStatus = "Low number of conversations"
+                $NumberWarnings++
+            }
+        }
+    } Else { # It's a team-enabled group, so we don't need to check the mailbox and so populate the values appropriately
+        $LastConversation = $null
+        $NumberConversations = "N/A" 
+  } 
 
 # Check for activity in the group's SharePoint site
    $SPOFileCount = 0; $SPOStorageUsed = "N/A"; $SPOLastActivityDate = $Null; $DaysSinceLastSPOActivity = "N/A"
-   If ($Null -ne $G.SharePointURL) {    
-      If ($Datatable[$G.SharePointURL]) { # Look up hash table to find usage information for the site
-        $ThisSiteData = $Datatable[$G.SharePointURL]
-        $SPOFileCount = $ThisSiteData.FileCount
-        $SPOStorageUsed = $ThisSiteData.StorageUsed
-        $SPOLastActivityDate = $ThisSiteData.LastActivityDate 
+    If ($Null -ne $G.SharePointURL) {    
+        $SPOFileCount = $G.SPOFileCount
+        $SPOStorageUsed = $G.SPOStorageUsed
+        $SPOLastActivityDate = $G.SPOLastActivityDate 
         If ($Null -ne $SPOLastActivityDate) {
            $DaysSinceLastSPOActivity = (New-TimeSpan -Start $SPOLastActivityDate -End $Today).Days 
         }
-   } Else { # The SharePoint document library URL is blank, so the document library was never created for this group
+    } Else { # The SharePoint document library URL is blank, so the document library was never created for this group
         $ObsoleteSPOGroups++;  
         $ObsoleteReportLine = $ObsoleteReportLine + " SharePoint document library never created." 
-       }}
-   If ($DaysSinceLastSPOActivity -gt 90) { # No activity in more than 90 days
-       $ObsoleteSPOGroups++; $ObsoleteReportLine = $ObsoleteReportLine + " No SPO activity detected in the last 90 days." }   
+    }
 
-# Generate warnings for SPO 
-   If ($Null -ne $G.SharePointDocLib) {
+    If ($DaysSinceLastSPOActivity -gt 90) { # No activity in more than 90 days
+       $ObsoleteSPOGroups++; $ObsoleteReportLine = $ObsoleteReportLine + " No SPO activity detected in the last 90 days." 
+    }   
+
+    # Generate warnings for SPO 
+    If ($Null -ne $G.SharePointDocLib) {
        $SPOStatus = "Document library never created"
-       $NumberWarnings++ }
+       $NumberWarnings++ 
+    }
 
-# Write-Host "Processing" $G.DisplayName
-# If the group is team-enabled, find the date of the last Teams conversation compliance record
-If ($GroupIsTeamEnabled -eq $True) { # We have a team-enabled group
-    $TeamsEnabled = $True; $NumberOfChats = 0; [string]$LastItemAddedToTeams = $Null
-    If (-not $TeamsUsageHash.ContainsKey($G.ObjectId)) { # Check do we have Teams usage data stored in a hash table 
-    # Nope, so we have to get the data from Exchange Online by looking in the TeamsMessagesData file in the non-IPM root
-       Write-Host "Checking Exchange Online for Teams activity data..."
-       Try {
-        [array]$TeamsChatData = (Get-ExoMailboxFolderStatistics -Identity $G.ObjectId -IncludeOldestAndNewestItems -FolderScope NonIPMRoot -ErrorAction SilentlyContinue | `
-          Where-Object {$_.FolderType -eq "TeamsMessagesData" })
-           }
-       Catch { # Report the error
-         Write-Host ("Error fetching Team message data for {0} - continuing" -f $G.DisplayName) 
-             }    
-       If ($TeamsChatData.ItemsInFolder -gt 0) {
-            [datetime]$LastItemAddedtoTeams = $TeamsChatData.NewestItemReceivedDate
-            $LastItemAddedtoTeams = Get-Date ($LastItemAddedtoTeams) -Format 'dd-MMM-yyyy HH:mm'
-       }
-       $NumberOfChats = $TeamsChatData.ItemsInFolder 
-    } Else { # Read the data from the Teams usage data
-    # Write-Host "Reading from Teams Hash Table for" $ThisTeamData.DisplayName
+    # Write-Host "Processing" $G.DisplayName
+    # If the group is team-enabled, find the date of the last Teams conversation compliance record
+    If ($GroupIsTeamEnabled -eq $True) { # We have a team-enabled group
+        $GroupType = "Teams"
+        $TeamsEnabled = $True; $NumberOfChats = 0; [string]$LastItemAddedToTeams = $Null  
+        # Write-Host "Reading from Teams Hash Table for" $ThisTeamData.DisplayName
         $ThisTeamData = $TeamsUsageHash[$G.ObjectId]
         $NumberOfChats = [int]$ThisTeamData.Posts + [int]$ThisTeamData.Replies
         [int]$DaysSinceTeamsActivity = 0; [string]$LastItemAddedToTeams = $null
-        If (!([string]::IsNullOrWhitespace($ThisTeamData.LastActivity)) -and ($ThisTeamData.LastActivity -ne 'More than 90 days ago')) {
-            [datetime]$LastItemAddedToTeams = [datetime]::ParseExact($ThisTeamData.LastActivity, "dd-MMM-yyyy", $null)
-            # [datetime]$LastItemAddedToTeams = $ThisTeamData.LastActivity
-            $LastItemAddedToTeams = Get-Date ($LastItemAddedtoTeams) -Format 'dd-MMM-yyyy'
+        If (!([string]::IsNullOrWhitespace($ThisTeamData.LastActivity)) -and ($ThisTeamData.LastActivity -ne 'More than 180 days ago')) {
+            $LastItemAddedToTeams = $ThisTeamData.LastActivity
+            $LastItemAddedToTeamsOutput = Get-Date $LastItemAddedtoTeams -format 'dd-MMM-yyyy'
+            # [datetime]::ParseExact($LastItemAddedtoTeams,'MM/dd/yyyy',[System.Globalization.CultureInfo]::InvariantCulture).ToString('dd-MMM-yyyy')
             [int]$DaysSinceTeamsActivity = (New-TimeSpan $LastItemAddedtoTeams).Days
         }
-    } #End Else
-} # End if
+    } Else {
+        # Write-Host ("No Teams activity data found for the {0} team" -f $G.displayName)
+        $LastItemAddedToTeams = $null
+        $DaysSinceTeamsActivity = $null
+        $NumberOfChats = 0
+    }
     
-#  Increase warnings if Teams activity is low
-   If ($NumberOfChats -lt 20) { 
+#   Increase warnings if Teams activity is low
+    If ($NumberOfChats -lt 20) { 
         $NumberWarnings++
         $TeamsStatus = "Low number of Teams conversations" 
     }
@@ -449,12 +434,10 @@ If ($GroupIsTeamEnabled -eq $True) { # We have a team-enabled group
         $TeamsStatus = ("{0} last item added {1} days ago" -f $TeamsStatus, $DaysSinceTeamsActivity)
     }
 
-  # If (($TeamsEnabled -eq $True) -and ($NumberOfChats -le 100)) { Write-Host "Team-enabled group" $G.DisplayName "has only" $NumberOfChats "compliance record(s)" }    
    # Discover if team is archived
-   If ($TeamsEnabled -eq $True) {
-        $Uri = ("https://graph.microsoft.com/v1.0/teams/{0}" -f $G.ObjectId)
+    If ($TeamsEnabled -eq $True) {
         Try {
-            $TeamDetails = Get-GraphData -AccessToken $Token -Uri $Uri
+            $TeamDetails = Get-MgTeam -TeamId $G.ObjectId -Property Id, DisplayName, IsArchived
         } Catch {
             Out-Null
         }
@@ -475,37 +458,38 @@ If ($GroupIsTeamEnabled -eq $True) { # We have a team-enabled group
    }
 # End of Processing Teams data
 
-# Calculate status
-$Status = $MailboxStatus,$SpoStatus,$TeamsStatus -join ", "
-$OverallStatus = "Pass"
-If ($NumberWarnings -gt 1) { $OverallStatus = "Issues"}
-If ($NumberWarnings -gt 2) { $OverallStatus = "Fail" }
+    # Calculate status
+    $Status = $MailboxStatus,$SpoStatus,$TeamsStatus -join ", "
+    $OverallStatus = "Pass"
+    If ($NumberWarnings -gt 1) { $OverallStatus = "Issues"}
+    If ($NumberWarnings -gt 2) { $OverallStatus = "Fail" }
     
-# Generate a line for this group and store it in the report
+    # Generate a line for this group and store it in the report
     $ReportLine = [PSCustomObject][Ordered]@{
-          GroupName               = $DisplayName
-          ManagedBy               = $G.ManagedBy
-	      ContactEmail            = $G.GroupContact
-          Visibility              = $G.Visibility
-          Members                 = $G.GroupMembers
-          "External Guests"       = $G.GuestMembers
-          Description             = $G.Description
-          "Sensitivity Label"     = $G.Label
-          "Team Enabled"          = $TeamsEnabled
-          "Last Teams message"    = $LastItemAddedtoTeams
-          "Number Teams messages" = $NumberOfChats
-          "Last Email Inbox"      = $LastConversation
-          "Number Email Inbox"    = $NumberConversations
-          "Last SPO Activity"     = $SPOLastActivityDate
-          "SPO Storage Used (GB)" = $SPOStorageUsed
-          "Number SPO Files"      = $SPOFileCount
-	      "SPO Site URL"          = $G.SharePointURL
-          "Date Created"          = $G.WhenCreated
-          "Days Old"              = $GroupAge       
-           NumberWarnings         = $NumberWarnings
-           Status                 = $Status
-           "Overall Result"       = $OverallStatus }
-   $Report.Add($ReportLine)  
+        GroupName               = $DisplayName
+        ManagedBy               = $G.ManagedBy
+	    ContactEmail            = $G.GroupContact
+        Visibility              = $G.Visibility
+        Members                 = $G.GroupMembers
+        "External Guests"       = $G.GuestMembers
+        Description             = $G.Description
+        "Sensitivity Label"     = $G.Label
+        "Team Enabled"          = $TeamsEnabled
+        "Last Teams message"    = $LastItemAddedtoTeamsOutput
+        "Number Teams messages" = $NumberOfChats
+        "Last Email Inbox"      = $LastConversationOutput
+        "Number Email Inbox"    = $NumberConversations
+        "Last SPO Activity"     = $SPOLastActivityDate
+        "SPO Storage Used (GB)" = $SPOStorageUsed
+        "Number SPO Files"      = $SPOFileCount
+	    "SPO Site URL"          = $G.SharePointURL
+        "Date Created"          = $G.WhenCreated
+        "Days Old"              = $GroupAge       
+        NumberWarnings         = $NumberWarnings
+        Status                 = $Status
+        "Overall Result"       = $OverallStatus 
+    }
+    $Report.Add($ReportLine)  
 
 $S3 = Get-Date
 $TotalSeconds = [math]::round(($S3-$S2).TotalSeconds,2)
@@ -520,7 +504,8 @@ If ($TeamsCount -gt 0) { # We have some teams, so we can calculate a percentage 
     $PercentTeams = ($TeamsCount/$GroupsCount)
     $PercentTeams = ($PercentTeams).tostring("P") }
 Else {
-    $PercentTeams = "No teams found" }
+    $PercentTeams = "No teams found" 
+}
 
 # Create the HTML report
 $htmlbody = $Report | ConvertTo-Html -Fragment
