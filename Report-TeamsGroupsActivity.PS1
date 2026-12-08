@@ -92,17 +92,21 @@ $CertificateThumbprint = 'A43876D6692CF5366FE872175B5CE27482774C26'
 
 Connect-MgGraph -NoWelcome -AppId $AppId -TenantId $TenantId -CertificateThumbprint $CertificateThumbprint 
 
-# Check that we have connected and the right permissions are available
-$Scopes = (Get-MgContext).Scopes
-If (!$Scopes) {
-    Write-Error "Connection to Microsoft Graph not available - exiting"
-    break
+$GraphContext = Get-MgContext
+
+If ($null -eq $GraphContext) {
+    throw "Microsoft Graph connection failed."
 }
-ForEach ($Scope in $RequiredScopes) {
-    If ($Scope -notin $Scopes) {
-       Write-Host ("The scope set for the session does not include {0}. Exiting script" -f $Scope)
-       break
-    }
+
+If ($GraphContext.AuthType -ne "AppOnly" -or $GraphContext.TenantId -ne $TenantId -or $GraphContext.ClientId -ne $AppId) {
+    throw "Expected an app-only Graph connection for the configured tenant and app."
+}
+
+Try {
+    $OrgName = (Get-MgOrganization).displayName -ErrorAction Stop
+} Catch {
+    throw ("Connected to Graph, but couldn't read organization data. Verify the app's admin-consented application 
+    permissions to make sure that they include {0}. {1}" -f ($RequiredScopes -join ', '), $($_.Exception.Message))
 }
 
 $Version = "V6.0"
@@ -110,6 +114,8 @@ Write-Host ("Teams and Groups Activity Report {0} starting up..." -f $Version)
 $WarningEmailDate = (Get-Date).AddDays(-365); $Today = (Get-Date)
 $TeamsEnabled = $False; $ObsoleteSPOGroups = 0; $ObsoleteEmailGroups = 0; $ArchivedTeams = 0
 $WarningEmailDate = (Get-Date).AddDays(-365)
+$Headers = @{}
+$Headers.Add("ConsistencyLevel", "Eventual")
 
 # Check whether usage report data is obscured. We need clear information, so reset if the data is obscured
 $ObfuscationChanged = $false
@@ -120,27 +126,6 @@ If ((Get-MgAdminReportSetting).DisplayConcealedNames -eq $True) {
 }
 
 $RunDate = Get-Date -format 'dd-MMM-yyyy HH:mm'
-# Get tenant name and other details
-$OrgData = Get-MgOrganization
-$OrgName = $OrgData.DisplayName
-$HeaderInfo = ("Generated for the {0} tenant on {1}" -f $OrgName, $RunDate)
-
-$htmlhead="<html>
-	   <style>
-	   BODY{font-family: Arial; font-size: 8pt;}
-	   H1{font-size: 22px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
-	   H2{font-size: 18px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
-	   H3{font-size: 16px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
-	   TABLE{border: 1px solid black; border-collapse: collapse; font-size: 8pt;}
-	   TH{border: 1px solid #969595; background: #dddddd; padding: 5px; color: #000000;}
-	   TD{border: 1px solid #969595; padding: 5px; }
-	   </style>
-	   <body>
-           <div align=center>
-           <p><h1>Microsoft 365 Groups and Teams Activity Report</h1></p>
-           <p><h3>Generated for " + $HeaderInfo + "</h3></p></div>"
-		
-
 $S1 = Get-Date #Start of processing
 
 # Retrieve Teams usage data
@@ -272,15 +257,17 @@ ForEach ($Group in $Groups) {
         $Doclib = $Null
     }
 
+    $SharePointDocLib = $null
     If (($DocLib.id) -and ($DocLib.DriveType -eq "documentLibrary")) { 
         $SiteURL = $SPOSiteURLLookUp[$SPOSiteId]
+        $SharePointDocLib = "{0}/{1}" -f $SiteURL, $Doclib.Name
         $ShortSiteId = $SPOSiteId.Split(",")[1]
         $SPOData = $DataTable[$ShortSiteId]
-        $SPOLastDateActivity = Get-Date ($Doclib.lastModifiedDateTime) -format 'dd-MMM-yyyy HH:mm'
+        $SPOLastDateActivity = Get-Date $SPOData.LastActivityDate -format 'dd-MMM-yyyy HH:mm'
         $SPOStorageUsed = $SPOData.StorageUsed
         $SPOFileCount = $SPOData.FileCount
     } Else {  
-        $SiteURL = "Cannot determine site URL - no checking possible"
+        $SiteURL = $null
         $SPOData = $null
         $SPOLastDateActivity = $null
         $SPOStorageUsed = "N/A"
@@ -289,9 +276,9 @@ ForEach ($Group in $Groups) {
 
     # Get Member and Guest member counts
     $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Guest'"
-    $GuestMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get
+    $GuestMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get -Headers $Headers
     $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Member'"
-    $GroupMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get
+    $GroupMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get -Headers $Headers
     If ($Group.resourceBehaviorOptions -eq "CalendarMemberReadOnly") {
         $GroupType = "Yammer group" 
     } Else {
@@ -306,7 +293,7 @@ ForEach ($Group in $Groups) {
         GroupMembers     = $GroupMemberCount
         GuestMembers     = $GuestMemberCount
         SharePointURL    = $SiteURL
-        SharePointDocLib = ("{0}/{1}" -f $SiteURL, ($Doclib.Name))
+        SharePointDocLib = $SharePointDocLib
         LastSPOActivity  = $SPOLastDateActivity
         SPOStorageUsed   = $SPOStorageUsed
         SPOFileCount     = $SPOFileCount
@@ -388,7 +375,7 @@ ForEach ($G in $GroupsList ) {
             [System.Nullable[datetime]]$LastConversation = $null
             $NumberConversations = 0
         } Else {
-            $NewestItem = $Conversations | Sort-Object {$_.LastDeliveredDateTime -as [datetime]} | Select-Object -First 1
+            $NewestItem = $Conversations | Sort-Object {$_.LastDeliveredDateTime -as [datetime]} -Descending | Select-Object -First 1
             $NumberConversations = $Conversations.count
             $LastConversation = $NewestItem.LastDeliveredDateTime    
             $LastConversationOutput = Get-Date $LastConversation -format 'dd-MMM-yyyy HH:mm'   
@@ -411,9 +398,11 @@ ForEach ($G in $GroupsList ) {
         $NumberConversations = "Viva Engage"
         $LastConversation = $null
         $DisplayName = ("{0} (Viva Engage group)" -f $DisplayName)
+        $LastConversationOutput = $null
     } Else {
         $LastConversation = $null
         $NumberConversations = "N/A" 
+        $LastConversationOutput = $null
   } 
 
 # Check for activity in the group's SharePoint site
@@ -434,15 +423,16 @@ ForEach ($G in $GroupsList ) {
     }   
 
     # Generate warnings for SPO 
-    If ($Null -ne $G.SharePointDocLib) {
-       $SPOStatus = "Document library never created"
-       $NumberWarnings++ 
+    If ([string]::IsNullOrWhiteSpace($G.SharePointDocLib)) {
+        $SPOStatus = "SPO: No accessible document library"
+        $NumberWarnings++
     }
 
     # Write-Host "Processing" $G.DisplayName
     # If the group is team-enabled, find the date of the last Teams conversation compliance record
     If ($GroupIsTeamEnabled -eq $True) { # We have a team-enabled group
         $GroupType = "Teams"
+        $DaysIndicator = $false
         $TeamsEnabled = $True; $NumberOfChats = 0; [string]$LastItemAddedToTeams = $Null  
         # Write-Host "Reading from Teams Hash Table for" $ThisTeamData.DisplayName
         $ThisTeamData = $TeamsUsageHash[$G.ObjectId]
@@ -458,6 +448,7 @@ ForEach ($G in $GroupsList ) {
         # Write-Host ("No Teams activity data found for the {0} team" -f $G.displayName)
         $LastItemAddedToTeams = $null
         $DaysSinceLastTeamsActivity = 181
+        $DaysIndicator = $true
         $NumberOfChats = 0
     }
     
@@ -501,6 +492,9 @@ ForEach ($G in $GroupsList ) {
     If ($NumberWarnings -gt 1) { $OverallStatus = "Issues"}
     If ($NumberWarnings -gt 2) { $OverallStatus = "Fail" }
     
+    If ($DaysIndicator) {
+        $DaysSinceLastTeamsActivity = ("at least {0} days" -f $DaysSinceLastTeamsActivity)
+    }
     # Generate a line for this group and store it in the report
     $ReportLine = [PSCustomObject][Ordered]@{
         GroupName               = $DisplayName
@@ -550,8 +544,26 @@ $HtmlReportFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Do
 If (Test-Path $HtmlReportFile) {
     Remove-Item $HtmlReportFile -ErrorAction SilentlyContinue
 }
-$htmlbody = $Report | ConvertTo-Html -Fragment
-$htmltail = "<p>Report created for: " + $OrgName + "
+
+$HeaderInfo = ("Generated for the {0} tenant on {1}" -f $OrgName, $RunDate)
+
+$HtmlHead="<html>
+	   <style>
+	   BODY{font-family: Arial; font-size: 8pt;}
+	   H1{font-size: 28px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
+	   H2{font-size: 18px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
+	   H3{font-size: 16px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
+	   TABLE{border: 1px solid black; border-collapse: collapse; font-size: 8pt;}
+	   TH{border: 1px solid #969595; background: #dddddd; padding: 5px; color: #000000;}
+	   TD{border: 1px solid #969595; padding: 5px; }
+	   </style>
+	   <body>
+           <div align=center>
+           <p><h1>Microsoft 365 Groups and Teams Activity Report</h1></p>
+           <p><h3>Generated for " + $HeaderInfo + "</h3></p></div>"
+
+$HtmlBody = $Report | ConvertTo-Html -Fragment
+$HtmlTail = "<p>Report created for: " + $OrgName + "
              </p>
              <p>Number of groups scanned: " + ($Groups.Count) + "</p>" +
              "<p>Number of potentially obsolete groups (based on document library activity): " + $ObsoleteSPOGroups + "</p>" +
@@ -560,8 +572,8 @@ $htmltail = "<p>Report created for: " + $OrgName + "
              "<p>Percentage of Teams-enabled groups: " + $PercentTeams + "</body></html>" +
              "<p>-----------------------------------------------------------------------------------------------------------------------------"+
              "<p>Microsoft 365 Groups and Teams Activity Report <b>" + $Version + "</b>"	
-$htmlreport = $htmlhead + $htmlbody + $htmltail
-$htmlreport | Out-File $HtmlReportFile  -Encoding utf8
+$HtmlReport = $HtmlHead + $HtmlBody + $HtmlTail
+$HtmlReport | Out-File $HtmlReportFile  -Encoding utf8
 
 $Report | Out-GridView
 # Summary note
