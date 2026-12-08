@@ -1,0 +1,16 @@
+{
+	"mcpServers": {
+		"m365agentstoolkit": {
+			"type": "stdio",
+			"command": "npx",
+			"args": [
+				"@microsoft/m365agentstoolkit-mcp@latest",
+				"server",
+				"start"
+			],
+			"tools": [
+				"*"
+			]
+		}
+	}
+}

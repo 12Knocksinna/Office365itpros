@@ -65,7 +65,7 @@ function Protect-SmtpData {
     # Dot-stuff lines beginning with a period.
     $Lines = $NormalizedText -split "`r`n", -1
 
-    for ($i = 0; $i -lt $Lines.Count; $i++) {
+    For ($i = 0; $i -lt $Lines.Count; $i++) {
         if ($Lines[$i].StartsWith(".")) {
             $Lines[$i] = "." + $Lines[$i]
         }
@@ -82,18 +82,17 @@ function Read-SmtpResponse {
     )
 
     # Read the SMTP response from the server, handling multi-line responses as defined in RFC 5321.
-
     $ResponseLines = New-Object "System.Collections.Generic.List[string]"
 
     $FirstLine = $Reader.ReadLine()
 
-    if ($null -eq $FirstLine) {
+    If ($null -eq $FirstLine) {
         throw "The SMTP server closed the connection unexpectedly."
     }
 
     $ResponseLines.Add($FirstLine)
 
-    if ($FirstLine -notmatch '^(?<Code>\d{3})(?<Separator>[- ])') {
+    If ($FirstLine -notmatch '^(?<Code>\d{3})(?<Separator>[- ])') {
         throw "The SMTP server returned an invalid response: $FirstLine"
     }
 
@@ -119,7 +118,6 @@ function Read-SmtpResponse {
         Text  = $ResponseLines -join [Environment]::NewLine
     }
 }
-
 
 function ConvertTo-Base64Url {
     [CmdletBinding()]
@@ -173,7 +171,7 @@ function Get-OAuthAccessToken {
     $CertificateHash = $Certificate.GetCertHash()
     $CertificateThumbprint = ConvertTo-Base64Url -InputBytes $CertificateHash
 
-    $JwtHeader = [ordered]@{
+        $JwtHeader = [ordered]@{
         alg = "RS256"
         typ = "JWT"
         x5t = $CertificateThumbprint
@@ -305,6 +303,18 @@ function Send-OAuthSmtpMessage {
     $Reader = $null
     $Writer = $null
 
+    # Copilot recommended code to block header injection through the subject/display name and SMTP
+    # command injection through the addresses.
+    ForEach ($field in @{
+        FromAddress = $FromAddress
+        ToAddress   = $ToAddress
+        FromName    = $FromName
+        Subject     = $Subject}.GetEnumerator()) {
+        If ($field.Value -match '[\r\n]') {
+            throw "$($field.Key) must not contain CR or LF characters."
+        }
+    }
+
     try {
         #
         # Establish the initial SMTP connection.
@@ -349,21 +359,13 @@ function Send-OAuthSmtpMessage {
 
         $ClientName = [System.Net.Dns]::GetHostName()
 
-        $EhloResponse = Send-SmtpCommand `
-            -Writer $Writer `
-            -Reader $Reader `
-            -Command "EHLO $ClientName" `
-            -ExpectedCode 250
+        $EhloResponse = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "EHLO $ClientName" -ExpectedCode 250
 
         if ($EhloResponse.Text -notmatch '(?im)^250[ -]STARTTLS\s*$') {
             throw "The SMTP server did not advertise STARTTLS."
         }
 
-        $null = Send-SmtpCommand `
-            -Writer $Writer `
-            -Reader $Reader `
-            -Command "STARTTLS" `
-            -ExpectedCode 220
+        $null = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "STARTTLS" -ExpectedCode 220
 
         #
         # The existing reader and writer can't be used after STARTTLS.
@@ -380,26 +382,15 @@ function Send-OAuthSmtpMessage {
         #
 
         $TlsStream = New-Object System.Net.Security.SslStream($NetworkStream,$false)
-
         $TlsStream.AuthenticateAsClient( $Server, $null, [System.Security.Authentication.SslProtocols]::Tls12, $true)
 
-        if (
-            -not $TlsStream.IsAuthenticated -or
-            -not $TlsStream.IsEncrypted
-        ) {
+        If (-not $TlsStream.IsAuthenticated -or -not $TlsStream.IsEncrypted) {
             throw "The TLS connection couldn't be authenticated and encrypted."
         }
 
         Write-Verbose "TLS established using $($TlsStream.SslProtocol)."
 
-        $Reader = New-Object System.IO.StreamReader(
-            $TlsStream,
-            [System.Text.Encoding]::ASCII,
-            $false,
-            1024,
-            $true
-        )
-
+        $Reader = New-Object System.IO.StreamReader($TlsStream,[System.Text.Encoding]::ASCII,$false,1024,$true)
         $Writer = New-Object System.IO.StreamWriter($TlsStream, [System.Text.Encoding]::ASCII, 1024, $true)
 
         $Writer.NewLine = "`r`n"
@@ -409,15 +400,9 @@ function Send-OAuthSmtpMessage {
         # RFC 3207 requires EHLO to be issued again after STARTTLS.
         #
 
-        $SecureEhloResponse = Send-SmtpCommand `
-            -Writer $Writer `
-            -Reader $Reader `
-            -Command "EHLO $ClientName" `
-            -ExpectedCode 250
+        $SecureEhloResponse = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "EHLO $ClientName" -ExpectedCode 250
 
-        if (
-            $SecureEhloResponse.Text -notmatch
-            '(?im)^250[ -].*AUTH.*XOAUTH2' ) {
+        If ($SecureEhloResponse.Text -notmatch '(?im)^250[ -].*AUTH.*XOAUTH2' ) {
             throw "The SMTP server did not advertise XOAUTH2 authentication."
         }
 
@@ -432,19 +417,11 @@ function Send-OAuthSmtpMessage {
 
         $ControlA = [char]1
 
-        $OAuthString = (
-            "user=$FromAddress" +
-            $ControlA +
-            "auth=Bearer $AccessToken" +
-            $ControlA +
-            $ControlA
-        )
+        $OAuthString = ("user=$FromAddress" + $ControlA + "auth=Bearer $AccessToken" + $ControlA + $ControlA )
 
-        $OAuthBytes =
-            [System.Text.Encoding]::UTF8.GetBytes($OAuthString)
+        $OAuthBytes = [System.Text.Encoding]::UTF8.GetBytes($OAuthString)
 
-        $OAuthBase64 =
-            [System.Convert]::ToBase64String($OAuthBytes)
+        $OAuthBase64 = [System.Convert]::ToBase64String($OAuthBytes)
 
         $null = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "AUTH XOAUTH2 $OAuthBase64" -ExpectedCode 235 -Sensitive
 
@@ -460,11 +437,8 @@ function Send-OAuthSmtpMessage {
 
         $EncodedSubject = ConvertTo-MimeEncodedWord -Text $Subject
 
-        $EncodedSubject = ConvertTo-MimeEncodedWord -Text $Subject
-
-Write-Verbose "Original subject: [$Subject]"
-Write-Verbose "Encoded subject:  [$EncodedSubject]"
-
+        Write-Verbose "Original subject: [$Subject]"
+        Write-Verbose "Encoded subject:  [$EncodedSubject]"
 
         $EncodedFromName = ConvertTo-MimeEncodedWord -Text $FromName
 
@@ -598,8 +572,14 @@ $CertificateThumbprint = 'F4532E24BB68AFE640597EF0248BCEA83FBFE20B'
 $MsgFrom = "customer.services@office365itpros.com"
 $Recipient = "AdminDL@office365itpros.com"
 
-# Get the certificate from the CurrentUser\My store using the thumbprint.
-$Certificate = Get-Item "Cert:\CurrentUser\My\$CertificateThumbprint"
+# Check that the certificate exists and exit if unavailable
+$CertificatePath = "Cert:\CurrentUser\My\$CertificateThumbprint"
+try {
+    $Certificate = Get-Item -LiteralPath $CertificatePath -ErrorAction Stop
+} catch {
+    throw "Certificate '$CertificateThumbprint' was not found in CurrentUser\My. $($_.Exception.Message)"
+}
+
 # Get the OAuth 2.0 access token using the certificate-based authentication.
 $AccessToken = Get-OAuthAccessToken -TenantId $TenantId -ClientId $AppId -Certificate $Certificate
 
