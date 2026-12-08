@@ -29,6 +29,8 @@ Get-MgReportTeamActivityDetail -Period D180 -Outfile $TempFile -ErrorAction Sile
 If ($null -eq $TeamsData ) {
     Write-Host "No Teams usage data found - continuing without Teams data"
     Return $Null
+} Else {
+    Remove-Item -Path $TempFile -ErrorAction SilentlyContinue
 }
 
 $PerTeamStats = [System.Collections.Generic.List[Object]]::new() 
@@ -80,23 +82,49 @@ ForEach ($Team in $TeamsData) {
 # Connect to the Microsoft Graph using the Microsoft Graph PowerShell SDK. The script needs the following application permissions:
 # "Group.ReadBasic.All", "Reports.Read.All", "User.Read.All", "GroupMember.Read.All", "Sites.Read.All", "Organization.Read.All")
 
+[array]$RequiredScopes = "Group.ReadBasic.All", "Reports.Read.All", "User.Read.All", "GroupMember.Read.All", `
+    "Sites.Read.All", "Organization.Read.All", "Group-Conversation.Read.All", "ReportSettings.ReadWrite.All", `
+    "Team.ReadBasic.All"
+
 $AppId = "a28e1143-88e3-492b-bf82-24c4a47ada63"
 $TenantId = "a662313f-14fc-43a2-9a7a-d2e27f4f3478"
-$CertificateThumbprint = 'Rqm8Q~Wvg46nd53hyP~ugLS.l4maIjfeeQEL2aG9'
+$CertificateThumbprint = 'A43876D6692CF5366FE872175B5CE27482774C26'
 
 Connect-MgGraph -NoWelcome -AppId $AppId -TenantId $TenantId -CertificateThumbprint $CertificateThumbprint 
+
+# Check that we have connected and the right permissions are available
+$Scopes = (Get-MgContext).Scopes
+If (!$Scopes) {
+    Write-Error "Connection to Microsoft Graph not available - exiting"
+    break
+}
+ForEach ($Scope in $RequiredScopes) {
+    If ($Scope -notin $Scopes) {
+       Write-Host ("The scope set for the session does not include {0}. Exiting script" -f $Scope)
+       break
+    }
+}
+
 $Version = "V6.0"
 Write-Host ("Teams and Groups Activity Report {0} starting up..." -f $Version)
 $WarningEmailDate = (Get-Date).AddDays(-365); $Today = (Get-Date)
 $TeamsEnabled = $False; $ObsoleteSPOGroups = 0; $ObsoleteEmailGroups = 0; $ArchivedTeams = 0
 $WarningEmailDate = (Get-Date).AddDays(-365)
 
+# Check whether usage report data is obscured. We need clear information, so reset if the data is obscured
+$ObfuscationChanged = $false
+If ((Get-MgAdminReportSetting).DisplayConcealedNames -eq $True) {
+   $Parameters = @{ displayConcealedNames = $False }
+   Update-MgAdminReportSetting -BodyParameter $Parameters
+   $ObfuscationChanged = $true
+}
+
 $RunDate = Get-Date -format 'dd-MMM-yyyy HH:mm'
 # Get tenant name and other details
 $OrgData = Get-MgOrganization
 $OrgName = $OrgData.DisplayName
 $HeaderInfo = ("Generated for the {0} tenant on {1}" -f $OrgName, $RunDate)
-$CSVFile = "GroupsActivityReport.csv"
+
 $htmlhead="<html>
 	   <style>
 	   BODY{font-family: Arial; font-size: 8pt;}
@@ -112,15 +140,15 @@ $htmlhead="<html>
            <p><h1>Microsoft 365 Groups and Teams Activity Report</h1></p>
            <p><h3>Generated for " + $HeaderInfo + "</h3></p></div>"
 		
-Clear-Host
 
 $S1 = Get-Date #Start of processing
 
 # Retrieve Teams usage data
+Write-Host "Retrieving Teams usage data"
 $TeamsUsageHash = Get-TeamsStats
 
 # Get Microsoft 365 Groups
-Write-Host "Fetching Microsoft 365 Groups from the tenant..."
+Write-Host "Fetching a list of Microsoft 365 Groups..."
 [array]$Groups = Get-MgGroup -Filter "groupTypes/any(c:c eq 'Unified')" -All `
    -Property "id,displayName,createdDateTime,renewedDateTime,visibility,description,assignedLabels,resourceBehaviorOptions" | Sort-Object DisplayName
 If ($Groups) {
@@ -143,6 +171,7 @@ Write-Host "Creating list of SharePoint Online sites associated with Microsoft 3
             }
         } catch {
             # Group has no accessible SharePoint site
+            Write-Host ("No SharePoint Online team site detected for group {0}" -f $Group.displayName)
         }
 }
 
@@ -154,6 +183,11 @@ $Uri = "https://graph.microsoft.com/v1.0/reports/getSharePointSiteUsageDetail(pe
 
 Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputFilePath $TempFile
 [array]$SPOUsage = Import-Csv -Path $TempFile -ErrorAction SilentlyContinue
+If ($SPOUsage) {
+    Remove-Item -Path $TempFile -ErrorAction SilentlyContinue
+} Else {
+    Write-Host "Cannot retrieve SharePoint Online usage data"
+}
 
 # Build hash table to resolve SharePoint site identifier from the group identifier
 $SPOSiteLookup = @{}
@@ -246,7 +280,7 @@ ForEach ($Group in $Groups) {
         $SPOStorageUsed = $SPOData.StorageUsed
         $SPOFileCount = $SPOData.FileCount
     } Else {  
-        $SiteURL = "Cannot determined site URL"
+        $SiteURL = "Cannot determine site URL - no checking possible"
         $SPOData = $null
         $SPOLastDateActivity = $null
         $SPOStorageUsed = "N/A"
@@ -317,7 +351,7 @@ Write-Host ("Fetching data for {0} Microsoft 365 Groups took {1} seconds" -f $Gr
 # Set up progress bar and create output list
 $ProgDelta = 100/($Groups.Count); $CheckCount = 0; $GroupNumber = 0
 $Report = [System.Collections.Generic.List[Object]]::new() 
-$ReportFile = "c:\temp\GroupsActivityReport.html"
+
 [int]$ArchivedTeams = 0
 
 # Main loop
@@ -341,8 +375,8 @@ ForEach ($G in $GroupsList ) {
         $GroupIsTeamEnabled = $True
     }
 
-    If ($GroupIsTeamEnabled -eq $False) { # Not a Teams-enabled group, so look at the Inbox etc.
-    # Fetch information about activity in the Inbox folder of the group mailbox  
+    If ($GroupIsTeamEnabled -eq $False -and $G.GroupType -ne "Yammer group") { 
+    # Not a Teams-enabled group and not a Yammer, so check the conversations in the group Inbox.
         Try {  
             [array]$Conversations = Get-MgGroupConversation -GroupId $G.ObjectId -All
         } Catch {
@@ -354,7 +388,7 @@ ForEach ($G in $GroupsList ) {
             [System.Nullable[datetime]]$LastConversation = $null
             $NumberConversations = 0
         } Else {
-            $NewestItem = $Conversations | Select-Object -First 1
+            $NewestItem = $Conversations | Sort-Object {$_.LastDeliveredDateTime -as [datetime]} | Select-Object -First 1
             $NumberConversations = $Conversations.count
             $LastConversation = $NewestItem.LastDeliveredDateTime    
             $LastConversationOutput = Get-Date $LastConversation -format 'dd-MMM-yyyy HH:mm'   
@@ -373,7 +407,11 @@ ForEach ($G in $GroupsList ) {
                 $NumberWarnings++
             }
         }
-    } Else { # It's a team-enabled group, so we don't need to check the mailbox and so populate the values appropriately
+    } ElseIf ($G.GroupType -eq "Yammer group") { 
+        $NumberConversations = "Viva Engage"
+        $LastConversation = $null
+        $DisplayName = ("{0} (Viva Engage group)" -f $DisplayName)
+    } Else {
         $LastConversation = $null
         $NumberConversations = "N/A" 
   } 
@@ -383,12 +421,11 @@ ForEach ($G in $GroupsList ) {
     If ($Null -ne $G.SharePointURL) {    
         $SPOFileCount = $G.SPOFileCount
         $SPOStorageUsed = $G.SPOStorageUsed
-        $SPOLastActivityDate = $G.SPOLastActivityDate 
+        $SPOLastActivityDate = $G.LastSPOActivity 
         If ($Null -ne $SPOLastActivityDate) {
            $DaysSinceLastSPOActivity = (New-TimeSpan -Start $SPOLastActivityDate -End $Today).Days 
         }
     } Else { # The SharePoint document library URL is blank, so the document library was never created for this group
-        $ObsoleteSPOGroups++;  
         $ObsoleteReportLine = $ObsoleteReportLine + " SharePoint document library never created." 
     }
 
@@ -420,7 +457,7 @@ ForEach ($G in $GroupsList ) {
     } Else {
         # Write-Host ("No Teams activity data found for the {0} team" -f $G.displayName)
         $LastItemAddedToTeams = $null
-        $DaysSinceLastTeamsActivity = $null
+        $DaysSinceLastTeamsActivity = 181
         $NumberOfChats = 0
     }
     
@@ -501,45 +538,80 @@ Write-Host "Processed" $GroupNumber "groups in" $TotalSeconds "- Currently proce
 
 $OverallElapsed = [math]::round(($S3-$S1).TotalSeconds,2)
 
-If ($TeamsCount -gt 0) { # We have some teams, so we can calculate a percentage of Team-enabled groups
-    $PercentTeams = ($TeamsCount/$GroupsCount)
+If ($Teams.Count -gt 0) { # We have some teams, so we can calculate a percentage of Team-enabled groups
+    $PercentTeams = ($Teams.Count/$Groups.Count)
     $PercentTeams = ($PercentTeams).tostring("P") }
 Else {
     $PercentTeams = "No teams found" 
 }
 
 # Create the HTML report
+$HtmlReportFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\GroupsActivityReport.html"
+If (Test-Path $HtmlReportFile) {
+    Remove-Item $HtmlReportFile -ErrorAction SilentlyContinue
+}
 $htmlbody = $Report | ConvertTo-Html -Fragment
 $htmltail = "<p>Report created for: " + $OrgName + "
              </p>
-             <p>Number of groups scanned: " + $GroupsCount + "</p>" +
+             <p>Number of groups scanned: " + ($Groups.Count) + "</p>" +
              "<p>Number of potentially obsolete groups (based on document library activity): " + $ObsoleteSPOGroups + "</p>" +
              "<p>Number of potentially obsolete groups (based on conversation activity): " + $ObsoleteEmailGroups + "<p>"+
-             "<p>Number of Teams-enabled groups    : " + $TeamsCount + "</p>" +
+             "<p>Number of Teams-enabled groups    : " + ($Teams.Count) + "</p>" +
              "<p>Percentage of Teams-enabled groups: " + $PercentTeams + "</body></html>" +
              "<p>-----------------------------------------------------------------------------------------------------------------------------"+
              "<p>Microsoft 365 Groups and Teams Activity Report <b>" + $Version + "</b>"	
 $htmlreport = $htmlhead + $htmlbody + $htmltail
-$htmlreport | Out-File $ReportFile  -Encoding utf8
-$Report | Export-CSV -NoTypeInformation $CSVFile -Encoding utf8
+$htmlreport | Out-File $HtmlReportFile  -Encoding utf8
+
 $Report | Out-GridView
 # Summary note
 Clear-Host
 Write-Host " "
 Write-Host "Results - Teams and Microsoft 365 Groups Activity Report" $Version
 Write-Host "-------------------------------------------------------------"
-Write-Host ("Number of Microsoft 365 Groups scanned:                          {0}" -f $GroupsCount)
+Write-Host ("Number of Microsoft 365 Groups scanned:                          {0}" -f $Groups.Count)
 Write-Host ("Potentially obsolete groups (based on document library activity: {0}" -f $ObsoleteSPOGroups)
 Write-Host ("Potentially obsolete groups (based on conversation activity):    {0}" -f $ObsoleteEmailGroups)
-Write-Host ("Number of Teams-enabled groups:                                  {0}" -f $TeamsCount)
+Write-Host ("Number of Teams-enabled groups:                                  {0}" -f $Teams.Count)
 Write-Host ("Number of archived teams:                                        {0}" -f $ArchivedTeams)
 Write-Host ("Percentage of Teams-enabled groups:                              {0}" -f $PercentTeams)
 Write-Host " "
 Write-Host "Total Elapsed time: " $OverAllElapsed "seconds"
-Write-Host "Summary report in" $ReportFile "and CSV in" $CSVFile
+
+# If the ImportExcel module is available, generate an Excel worksheet. Else generate a CSV file.
+If (Get-Module ImportExcel -ListAvailable) {
+    $ExcelGenerated = $true
+    Import-Module ImportExcel -ErrorAction SilentlyContinue
+    $ExcelOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\TeamsGroupReport.xlsx"
+    If (Test-Path $ExcelOutputFile) {
+        Remove-Item $ExcelOutputFile -ErrorAction SilentlyContinue
+    } 
+    $Report | Export-Excel -Path $ExcelOutputFile -WorksheetName "Teams and Groups" -Title ("Teams and Groups Activity Report {0}" -f (Get-Date -format 'dd-MMM-yyyy')) -TitleBold -TableName "TeamsGroups" 
+} Else {
+    $CSVOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\TeamsGroupReport.CSV"
+    $Report | Export-Csv -Path $CSVOutputFile -NoTypeInformation -Encoding Utf8
+}
+
+Write-Host ("An HTML format report is available in {0}" -f $HtmlReportFile)
+If ($ExcelGenerated) {
+    Write-Host ("Excel worksheet output written to {0}" -f $ExcelOutputFile)
+} Else {
+    Write-Host ("CSV output file written to {0}" -f $CSVOutputFile)
+} 
+
+# If necessary, reset tenant obfuscation settings to True
+If ($ObfuscationChanged) {
+    If ((Get-MgAdminReportSetting).DisplayConcealedNames -eq $False) {
+       $Parameters = @{ displayConcealedNames = $True }
+       Update-MgAdminReportSetting -BodyParameter $Parameters
+    }
+}
+
+Write-Host ""
+Write-Host "Reporting complete"
 
 # An example script used to illustrate a concept. More information about the topic can be found in the Microsoft 365 for IT Pros eBook https://gum.co/O365IT/
-# and/or a relevant article on https://office365itpros.com or https://www.practical365.com. See our post about the Microsoft 365 for IT Pros repository 
+# and/or a relevant article on https://office365itpros.com. See our post about the Microsoft 365 for IT Pros repository 
 # https://office365itpros.com/office-365-github-repository/ for information about the scripts we write.
 
 # Do not use our scripts in production until you are satisfied that the code meets the needs of your organization. Never run any code downloaded from the Internet without
