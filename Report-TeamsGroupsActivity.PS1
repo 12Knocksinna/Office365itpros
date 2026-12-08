@@ -117,10 +117,21 @@ $Headers.Add("ConsistencyLevel", "Eventual")
 
 # Check whether usage report data is obscured. We need clear information, so reset if the data is obscured
 $ObfuscationChanged = $false
-If ((Get-MgAdminReportSetting).DisplayConcealedNames -eq $True) {
-   $Parameters = @{ displayConcealedNames = $False }
-   Update-MgAdminReportSetting -BodyParameter $Parameters
-   $ObfuscationChanged = $true
+Try {
+    $DisplayConcealedNames = (Get-MgAdminReportSetting -ErrorAction Stop).DisplayConcealedNames
+} Catch {
+    Write-Output "Unable to read setting for usage data concealment - check app permissions for ReportSettings.ReadWrite.All"
+    break
+}
+If ($DisplayConcealedNames) {
+    $Parameters = @{ displayConcealedNames = $False }
+    Try {
+        Update-MgAdminReportSetting -BodyParameter $Parameters -ErrorAction Stop
+        $ObfuscationChanged = $true
+    } Catch {
+        Write-Host "Unable to update usage data concealment setting - exiting"
+        Break
+    }
 }
 
 $RunDate = Get-Date -format 'dd-MMM-yyyy HH:mm'
@@ -252,6 +263,7 @@ ForEach ($Group in $Groups) {
     # Get SharePoint site URL
     $SPOSiteId = $SPOSiteLookup[$Group.Id]
     $SPOLastDateActivity = $Null
+    $SPOUsageDataAvailable = $false
     # Find the default document library for the site
     Try {
         $Doclib = Get-MgSiteDefaultDrive -SiteId $SPOSiteId -ErrorAction Stop
@@ -267,7 +279,10 @@ ForEach ($Group in $Groups) {
         $ShortSiteId = $SPOSiteId.Split(",")[1]
         $SPOData = $DataTable[$ShortSiteId]
         If ($SPOData) {
-            $SPOLastDateActivity = Get-Date $SPOData.LastActivityDate -format 'dd-MMM-yyyy HH:mm'
+            $SPOUsageDataAvailable = $true
+            If ($SPOData.LastActivityDate) {
+                $SPOLastDateActivity = Get-Date $SPOData.LastActivityDate -format 'dd-MMM-yyyy HH:mm'
+            }
             $SPOStorageUsed = $SPOData.StorageUsed
             $SPOFileCount = $SPOData.FileCount
         } Else {
@@ -315,6 +330,7 @@ ForEach ($Group in $Groups) {
         GuestMembers     = $GuestMemberCount
         SharePointURL    = $SiteURL
         SharePointDocLib = $SharePointDocLib
+        SPOUsageDataAvailable = $SPOUsageDataAvailable
         LastSPOActivity  = $SPOLastDateActivity
         SPOStorageUsed   = $SPOStorageUsed
         SPOFileCount     = $SPOFileCount
@@ -368,6 +384,7 @@ ForEach ($G in $GroupsList ) {
     $GroupType = $G.GroupType
     $DisplayName = $G.DisplayName
     $LastItemAddedtoTeamsOutput = $null
+    $DaysSinceLastSPOActivity = $null
     $SPOStatus = "SPO: OK"; $MailboxStatus = "Mbx: OK"; $TeamsStatus = "Teams: OK"
     $GroupStatus = $DisplayName + " ["+ $GroupNumber +"/" + $Groups.Count + "]"
     Write-Progress -Activity "Analyzing and reporting group" -Status $GroupStatus -PercentComplete $CheckCount
@@ -427,22 +444,27 @@ ForEach ($G in $GroupsList ) {
   } 
 
 # Check for activity in the group's SharePoint site
-   $SPOFileCount = 0; $SPOStorageUsed = "N/A"; $SPOLastActivityDate = $Null; $DaysSinceLastSPOActivity = "N/A"
+   $SPOFileCount = 0; $SPOStorageUsed = "N/A"; $SPOLastActivityDate = $null; $DaysSinceLastSPOActivity = $null
     If ($Null -ne $G.SharePointURL) {    
         $SPOFileCount = $G.SPOFileCount
         $SPOStorageUsed = $G.SPOStorageUsed
         $SPOLastActivityDate = $G.LastSPOActivity 
-        If ($Null -ne $SPOLastActivityDate) {
-           $DaysSinceLastSPOActivity = (New-TimeSpan -Start $SPOLastActivityDate -End $Today).Days 
+        If ($G.SPOUsageDataAvailable) {
+            If ($Null -ne $SPOLastActivityDate) {
+                $DaysSinceLastSPOActivity = (New-TimeSpan -Start $SPOLastActivityDate -End $Today).Days 
+            } Else {
+                $DaysSinceLastSPOActivity = 181
+            }
         }
     } Else { # The SharePoint document library URL is blank, so the document library was never created for this group
         $ObsoleteReportLine = $ObsoleteReportLine + " SharePoint document library never created."
         $SPOStatus = "SPO: No document library found" 
-        $NumberWarnings++
     }
 
-    If ($DaysSinceLastSPOActivity -gt 90) { # No activity in more than 90 days
-       $ObsoleteSPOGroups++; $ObsoleteReportLine = $ObsoleteReportLine + " No SPO activity detected in the last 90 days." 
+    If ($null -ne $DaysSinceLastSPOActivity -and $DaysSinceLastSPOActivity -gt 90) { 
+        $ObsoleteSPOGroups++; $ObsoleteReportLine = $ObsoleteReportLine + " No SPO activity detected in the last 90 days." 
+        $NumberWarnings++
+        $SPOStatus = "SPO: No activity detected in site"
     }   
 
     # Generate warnings for SPO 
@@ -511,7 +533,7 @@ ForEach ($G in $GroupsList ) {
    # Discover if team is archived
     If ($TeamsEnabled -eq $True) {
         Try {
-            $TeamDetails = Get-MgTeam -TeamId $G.ObjectId -Property Id, DisplayName, IsArchived
+            $TeamDetails = Get-MgTeam -TeamId $G.ObjectId -Property Id, DisplayName, IsArchived -ErrorAction Stop
         } Catch {
             Out-Null
         }
@@ -539,8 +561,11 @@ ForEach ($G in $GroupsList ) {
     If ($NumberWarnings -gt 2) { $OverallStatus = "Fail" }
     
     If ($DaysIndicator) {
-        $DaysSinceLastTeamsActivity = ("at least {0} days" -f $DaysSinceLastTeamsActivity)
+        $DaysSinceLastTeamsActivityFlag = "No Teams activity data available"
+    } Else {
+        $DaysSinceLastTeamsActivityFlag = $null
     }
+
     # Generate a line for this group and store it in the report
     $ReportLine = [PSCustomObject][Ordered]@{
         GroupName               = $DisplayName
@@ -555,6 +580,7 @@ ForEach ($G in $GroupsList ) {
         "Last Teams message"    = $LastItemAddedtoTeamsOutput
         "Number Teams messages" = $NumberOfChats
         "Days since last Teams activity" = $DaysSinceLastTeamsActivity
+        "Teams status"          = $DaysSinceLastTeamsActivityFlag
         "Last Email Inbox"      = $LastConversationOutput
         "Number Email Inbox"    = $NumberConversations
         "Last SPO Activity"     = $SPOLastActivityDate
@@ -577,6 +603,14 @@ Write-Host "Processed" $GroupNumber "groups in" $TotalSeconds "- Currently proce
 }
 
 $OverallElapsed = [math]::round(($S3-$S1).TotalSeconds,2)
+
+# All usage data is read, so if necessary, reset tenant obfuscation settings to True
+If ($ObfuscationChanged) {
+    If ((Get-MgAdminReportSetting).DisplayConcealedNames -eq $False) {
+       $Parameters = @{ displayConcealedNames = $True }
+       Update-MgAdminReportSetting -BodyParameter $Parameters
+    }
+}
 
 If ($Teams.Count -gt 0) { # We have some teams, so we can calculate a percentage of Team-enabled groups
     $PercentTeams = ($Teams.Count/$Groups.Count)
@@ -656,14 +690,6 @@ If ($ExcelGenerated) {
 } Else {
     Write-Host ("CSV output file written to {0}" -f $CSVOutputFile)
 } 
-
-# If necessary, reset tenant obfuscation settings to True
-If ($ObfuscationChanged) {
-    If ((Get-MgAdminReportSetting).DisplayConcealedNames -eq $False) {
-       $Parameters = @{ displayConcealedNames = $True }
-       Update-MgAdminReportSetting -BodyParameter $Parameters
-    }
-}
 
 Write-Host ""
 Write-Host "Reporting complete"
