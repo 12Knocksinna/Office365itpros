@@ -80,9 +80,7 @@ ForEach ($Team in $TeamsData) {
 
 # --- Start of main script ---
 # Connect to the Microsoft Graph using the Microsoft Graph PowerShell SDK. The script needs the following application permissions:
-# "Group.ReadBasic.All", "Reports.Read.All", "User.Read.All", "GroupMember.Read.All", "Sites.Read.All", "Organization.Read.All")
-
-[array]$RequiredScopes = "Group.ReadBasic.All", "Reports.Read.All", "User.Read.All", "GroupMember.Read.All", `
+[array]$RequiredApplicationPermissions = "Group.ReadBasic.All", "Reports.Read.All", "User.Read.All", "GroupMember.Read.All", `
     "Sites.Read.All", "Organization.Read.All", "Group-Conversation.Read.All", "ReportSettings.ReadWrite.All", `
     "Team.ReadBasic.All"
 
@@ -103,10 +101,10 @@ If ($GraphContext.AuthType -ne "AppOnly" -or $GraphContext.TenantId -ne $TenantI
 }
 
 Try {
-    $OrgName = (Get-MgOrganization).displayName -ErrorAction Stop
+    $OrgName = (Get-MgOrganization -ErrorAction Stop).displayName 
 } Catch {
     throw ("Connected to Graph, but couldn't read organization data. Verify the app's admin-consented application 
-    permissions to make sure that they include {0}. {1}" -f ($RequiredScopes -join ', '), $($_.Exception.Message))
+    permissions to make sure that they include {0}. {1}" -f ($RequiredApplicationPermissions -join ', '), $($_.Exception.Message))
 }
 
 $Version = "V6.0"
@@ -134,8 +132,14 @@ $TeamsUsageHash = Get-TeamsStats
 
 # Get Microsoft 365 Groups
 Write-Host "Fetching a list of Microsoft 365 Groups..."
-[array]$Groups = Get-MgGroup -Filter "groupTypes/any(c:c eq 'Unified')" -All `
-   -Property "id,displayName,createdDateTime,renewedDateTime,visibility,description,assignedLabels,resourceBehaviorOptions" | Sort-Object DisplayName
+Try {
+    [array]$Groups = Get-MgGroup -Filter "groupTypes/any(c:c eq 'Unified')" -All -ErrorAction Stop `
+        -Property "id,displayName,createdDateTime,renewedDateTime,visibility,description,assignedLabels,resourceBehaviorOptions" | Sort-Object DisplayName
+} Catch {
+    Write-Host "Error fetching groups - check that the app has the Group.ReadBasic.All permission"
+    break
+}
+
 If ($Groups) {
     Write-Host ("Found {0} Microsoft 365 Groups in the tenant" -f $Groups.Count)
 } Else {
@@ -221,8 +225,7 @@ ForEach ($Site in $SPOUsage) {
         # Update hash table with details of the site
         Try {
             $DataTable.Add([String]$SiteId,$SingleSiteData) 
-        }
-        Catch { # Error for some reason - it doesn't make much difference
+        } Catch { # Error for some reason - it doesn't make much difference
             Write-Host ("Couldn't add details for site {0} to the DataTable - continuing" -f $SiteDisplayName)
         }
     }
@@ -263,9 +266,15 @@ ForEach ($Group in $Groups) {
         $SharePointDocLib = "{0}/{1}" -f $SiteURL, $Doclib.Name
         $ShortSiteId = $SPOSiteId.Split(",")[1]
         $SPOData = $DataTable[$ShortSiteId]
-        $SPOLastDateActivity = Get-Date $SPOData.LastActivityDate -format 'dd-MMM-yyyy HH:mm'
-        $SPOStorageUsed = $SPOData.StorageUsed
-        $SPOFileCount = $SPOData.FileCount
+        If ($SPOData) {
+            $SPOLastDateActivity = Get-Date $SPOData.LastActivityDate -format 'dd-MMM-yyyy HH:mm'
+            $SPOStorageUsed = $SPOData.StorageUsed
+            $SPOFileCount = $SPOData.FileCount
+        } Else {
+            $SPOLastDateActivity = $null
+            $SPOStorageUsed = "N/A"
+            $SPOFileCount = "N/A"
+        }
     } Else {  
         $SiteURL = $null
         $SPOData = $null
@@ -276,16 +285,28 @@ ForEach ($Group in $Groups) {
 
     # Get Member and Guest member counts
     $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Guest'"
-    $GuestMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get -Headers $Headers
+    Try {
+        $GuestMemberCount = Invoke-MgGraphRequest -Uri $Uri -Method Get -Headers $Headers -ErrorAction Stop
+    } Catch {
+        $GuestMemberCount = 0
+        Write-Output ("Can't cound the guest members in the {0} group. Check that the app has the GroupMember.Read.All permission" -f $Group.displayName)
+    }
+
     $Uri = "https://graph.microsoft.com/V1.0/groups/" + $Group.Id + "/Members/Microsoft.Graph.User/`$count?`$filter=UserType eq 'Member'"
-    $GroupMemberCount = Invoke-MgGraphRequest -Uri $uri -Method Get -Headers $Headers
+    Try {
+        $GroupMemberCount = Invoke-MgGraphRequest -Uri $Uri -Method Get -Headers $Headers -ErrorAction Stop
+    } Catch {
+        $GroupMemberCount = 0
+        Write-Output ("Unable to count tenant members for the {0} group" -f $Group.displayName)
+    }
+    
     If ($Group.resourceBehaviorOptions -eq "CalendarMemberReadOnly") {
         $GroupType = "Yammer group" 
     } Else {
         $GroupType = "Outlook group"
     }
-   # Update list with group information
-   $ReportLine = [PSCustomObject][Ordered]@{
+    # Update list with group information
+    $ReportLine = [PSCustomObject][Ordered]@{
         DisplayName      = $Group.DisplayName
         ObjectId         = $Group.Id
         ManagedBy        = $OwnerNames
@@ -415,7 +436,9 @@ ForEach ($G in $GroupsList ) {
            $DaysSinceLastSPOActivity = (New-TimeSpan -Start $SPOLastActivityDate -End $Today).Days 
         }
     } Else { # The SharePoint document library URL is blank, so the document library was never created for this group
-        $ObsoleteReportLine = $ObsoleteReportLine + " SharePoint document library never created." 
+        $ObsoleteReportLine = $ObsoleteReportLine + " SharePoint document library never created."
+        $SPOStatus = "SPO: No document library found" 
+        $NumberWarnings++
     }
 
     If ($DaysSinceLastSPOActivity -gt 90) { # No activity in more than 90 days
@@ -430,36 +453,59 @@ ForEach ($G in $GroupsList ) {
 
     # Write-Host "Processing" $G.DisplayName
     # If the group is team-enabled, find the date of the last Teams conversation compliance record
-    If ($GroupIsTeamEnabled -eq $True) { # We have a team-enabled group
+    $TeamsUsageAvailable = $false
+
+    If ($GroupIsTeamEnabled) {
         $GroupType = "Teams"
-        $DaysIndicator = $false
-        $TeamsEnabled = $True; $NumberOfChats = 0; [string]$LastItemAddedToTeams = $Null  
-        # Write-Host "Reading from Teams Hash Table for" $ThisTeamData.DisplayName
-        $ThisTeamData = $TeamsUsageHash[$G.ObjectId]
-        $NumberOfChats = [int]$ThisTeamData.Posts + [int]$ThisTeamData.Replies
-        [int]$DaysSinceLastTeamsActivity = 0; [string]$LastItemAddedToTeams = $null
-        If (!([string]::IsNullOrWhitespace($ThisTeamData.LastActivity)) -and ($ThisTeamData.LastActivity -ne 'More than 180 days ago')) {
-            $LastItemAddedToTeams = $ThisTeamData.LastActivity
-            $LastItemAddedToTeamsOutput = Get-Date $LastItemAddedtoTeams -format 'dd-MMM-yyyy'
-            # [datetime]::ParseExact($LastItemAddedtoTeams,'MM/dd/yyyy',[System.Globalization.CultureInfo]::InvariantCulture).ToString('dd-MMM-yyyy')
-            [int]$DaysSinceLastTeamsActivity = (New-TimeSpan $LastItemAddedtoTeams).Days
+        $TeamsEnabled = $true
+        $ThisTeamData = $null
+
+        If ($null -ne $TeamsUsageHash) {
+            $ThisTeamData = $TeamsUsageHash[$G.ObjectId]
+        }
+
+        If ($null -eq $ThisTeamData) {
+            $NumberOfChats = "N/A"
+            $DaysSinceLastTeamsActivity = $null
+            $LastItemAddedToTeams = $null
+            $LastItemAddedToTeamsOutput = $null
+            $DaysIndicator = $false
+            $TeamsStatus = "Teams: Usage data unavailable"
+        } Else {
+            $TeamsUsageAvailable = $true
+            $NumberOfChats = [int]$ThisTeamData.Posts + [int]$ThisTeamData.Replies
+
+            If ([string]::IsNullOrWhiteSpace($ThisTeamData.LastActivity) -or
+                $ThisTeamData.LastActivity -eq "More than 180 days ago") {
+                $DaysSinceLastTeamsActivity = 181
+                $DaysIndicator = $true
+                $LastItemAddedToTeams = $null
+                $LastItemAddedToTeamsOutput = $null
+            } Else {
+                $LastActivityDate = Get-Date $ThisTeamData.LastActivity
+                $LastItemAddedToTeams = $LastActivityDate
+                $LastItemAddedToTeamsOutput = Get-Date $LastActivityDate -Format "dd-MMM-yyyy"
+                $DaysSinceLastTeamsActivity = (New-TimeSpan -Start $LastActivityDate -End $Today).Days
+                $DaysIndicator = $false
+            }
         }
     } Else {
-        # Write-Host ("No Teams activity data found for the {0} team" -f $G.displayName)
+        $NumberOfChats = "N/A"
+        $DaysSinceLastTeamsActivity = $null
         $LastItemAddedToTeams = $null
-        $DaysSinceLastTeamsActivity = 181
-        $DaysIndicator = $true
-        $NumberOfChats = 0
-    }
-    
-#   Increase warnings if Teams activity is low
-    If ($NumberOfChats -lt 20) { 
-        $NumberWarnings++
-        $TeamsStatus = "Low number of Teams conversations" 
-    }
-    If ($DaysSinceLastTeamsActivity -gt 90) {
-        $NumberWarnings++
-        $TeamsStatus = ("{0} last item added {1} days ago" -f $TeamsStatus, $DaysSinceLastTeamsActivity)
+        $LastItemAddedToTeamsOutput = $null
+        $DaysIndicator = $false
+    }   
+
+    If ($TeamsUsageAvailable) {
+        If ($NumberOfChats -lt 20) {
+            $NumberWarnings++
+            $TeamsStatus = "Low number of Teams conversations"
+        }
+        If ($DaysSinceLastTeamsActivity -gt 90) {
+            $NumberWarnings++
+            $TeamsStatus = ("{0} last item added {1} days ago" -f $TeamsStatus, $DaysSinceLastTeamsActivity)
+        }
     }
 
    # Discover if team is archived
