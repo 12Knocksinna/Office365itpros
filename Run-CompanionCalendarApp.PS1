@@ -31,7 +31,9 @@ notification area. Use Exit from the notification-area menu to terminate the app
 
     STA = Single-Threaded Apartment
 
-    V1.1 5-Dec-2026
+    V1.0 3-Dec-2026 - Initial version
+    V1.1 5-Dec-2026 - Add datestrip
+    V1.2 8-Dec-2026 - Make sure that all date comparisons are in UTC
     GitHub Link: https://github.com/12Knocksinna/Office365itpros/blob/master/Run-CompanionCalendarApp.PS1
 #>
 
@@ -43,7 +45,7 @@ If (-not $IsWindows) {
 }
 
 # Must be running in STA mode to use WPF
-if ([Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA ) {
+If ([Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA ) {
     throw 'WPF requires STA mode. Start the script with: pwsh -STA -File .\CalendarCompanion.ps1'
 }
 
@@ -119,11 +121,15 @@ function Get-CalendarEvents {
 
     # function to return the calendar events for the selected date, which can change as the user navigates through the calendar.
         
-    $StartDate = $Date.Date
-    $EndDate = $StartDate.AddDays(1)
+    # Be careful to compare dates properly with explicit UTC timestamps
+    $StartLocal = [DateTime]::SpecifyKind($Date.Date, [DateTimeKind]::Unspecified)
+    $EndLocal = $StartLocal.AddDays(1)
 
-    $Start = [Uri]::EscapeDataString($StartDate.ToString('yyyy-MM-ddTHH:mm:ss'))
-    $End = [Uri]::EscapeDataString($EndDate.ToString('yyyy-MM-ddTHH:mm:ss'))
+    $StartUtc = [TimeZoneInfo]::ConvertTimeToUtc($StartLocal, $OutlookTimeZone)
+    $EndUtc = [TimeZoneInfo]::ConvertTimeToUtc($EndLocal, $OutlookTimeZone)
+
+    $Start = [Uri]::EscapeDataString($StartUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture))
+    $End = [Uri]::EscapeDataString($EndUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture))
 
     # Graph API filter to find events for the selected date and return the relevant properties. 
     # The filter uses the start and end date/time to find events that occur within the specified range. 
@@ -137,7 +143,7 @@ function Get-CalendarEvents {
     $Headers = @{Prefer = 'outlook.timezone="{0}"' -f $script:GraphTimeZone}
     # Debug line
     Write-Host ('Graph calendar range: {0:yyyy-MM-dd HH:mm:ss} through {1:yyyy-MM-dd HH:mm:ss}' -f
-       $StartDate, $EndDate) -ForegroundColor Yellow
+       $StartLocal, $EndLocal) -ForegroundColor Yellow
     Write-Host "Graph URI: $Uri" -ForegroundColor DarkGray
 
     $GraphTimer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -193,8 +199,7 @@ function Show-CalendarWindow {
 
     $script:Window.Show()
     $script:Window.ShowInTaskbar = $true
-    $script:Window.WindowState =
-        [Windows.WindowState]::Normal
+    $script:Window.WindowState = [Windows.WindowState]::Normal
 
     [void]$script:Window.Activate()
 
@@ -210,8 +215,7 @@ function Send-CalendarWindowToTray {
     }
 
     $script:Window.ShowInTaskbar = $false
-    $script:Window.WindowState =
-        [Windows.WindowState]::Minimized
+    $script:Window.WindowState = [Windows.WindowState]::Minimized
 }
 
 function Stop-CalendarCompanion {
@@ -239,29 +243,26 @@ function Stop-CalendarCompanion {
     }
 }
 
+function Get-OutlookLocalNow {
+    [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow,$script:OutlookTimeZone).DateTime
+}
+
 # -----------------------------------------------------------------------------
 # Countdown and state transitions
 # -----------------------------------------------------------------------------
 
 function Update-Countdown {
-    $Now = Get-Date
+    $Now = Get-OutlookLocalNow
 
     # Rebuild the calendar at the next start or end boundary. This promotes the
     # new current meeting and next meeting without waiting for the five-minute
     # automatic refresh.
-    If (
-        $null -ne $script:NextStateChange -and
-        $Now -ge $script:NextStateChange -and
-        -not $script:IsRefreshing
-    ) {
+    If ($null -ne $script:NextStateChange -and $Now -ge $script:NextStateChange -and -not $script:IsRefreshing) {
         Update-Calendar -Reason 'meeting state changed'
         return
     }
 
-    if (
-        $null -eq $script:NextEventStart -or
-        $null -eq $script:CountdownText
-    ) {
+    If ($null -eq $script:NextEventStart -or $null -eq $script:CountdownText) {
         return
     }
 
@@ -286,10 +287,9 @@ function Update-Countdown {
     } Else {
         $Minutes = [Math]::Ceiling($Remaining.TotalMinutes)
 
-        if ($Minutes -le 1) {
+        If ($Minutes -le 1) {
             $script:CountdownText.Text = 'Starts in 1 min'
-        }
-        else {
+        } Else {
             $script:CountdownText.Text = "Starts in $Minutes min"
         }
     }
@@ -471,7 +471,7 @@ function Update-Calendar {
 }
     try {
         [array]$Events = Get-CalendarEvents -Date $script:SelectedDate
-        $Now = Get-Date
+        $Now = Get-OutlookLocalNow
         $ViewingToday = ($script:SelectedDate.Date -eq $Now.Date)
 
         $ActiveEvents = @($Events | Where-Object { -not $_.IsCancelled } | Sort-Object Start, End  )
@@ -521,24 +521,21 @@ function Update-Calendar {
 
                 [void]$script:EventPanel.Children.Add($Control)
             }
-
             Update-Countdown
         }
 
         # Refresh at the earliest future start or end boundary so highlighting,
         # visibility, and Join Now state are promoted promptly.
         $Boundaries = @(
-            foreach ($CalendarEvent in $TimedEvents) {
-                $JoinWindowStart =
-                    $CalendarEvent.Start.Subtract($script:JoinNowLeadTime)
-
-                if ($JoinWindowStart -gt $Now) {
+            ForEach ($CalendarEvent in $TimedEvents) {
+                $JoinWindowStart = $CalendarEvent.Start.Subtract($script:JoinNowLeadTime)
+                If ($JoinWindowStart -gt $Now) {
                     $JoinWindowStart
                 }
-                if ($CalendarEvent.Start -gt $Now) {
+                If ($CalendarEvent.Start -gt $Now) {
                     $CalendarEvent.Start
                 }
-                if ($CalendarEvent.End -gt $Now) {
+                If ($CalendarEvent.End -gt $Now) {
                     $CalendarEvent.End
                 }
             }
@@ -562,7 +559,6 @@ function Update-Calendar {
             $ErrorText.TextWrapping = 'Wrap'
             [void]$script:EventPanel.Children.Add($ErrorText)
         }
-
         Write-Warning ('Calendar refresh failed: {0}' -f $_.Exception.Message)
     }
     finally {
@@ -570,7 +566,6 @@ function Update-Calendar {
         $script:RefreshButton.Content = 'Refresh'
         $script:RefreshButton.IsEnabled = $true
         $script:IsRefreshing = $false
-
         Write-Host ('Calendar refresh: {0:N2} seconds' -f $RefreshTimer.Elapsed.TotalSeconds)
     }
 }
@@ -586,7 +581,6 @@ function Update-DateStrip {
     for ($i = 0; $i -lt 7; $i++) {
 
         $Date = $script:StripStartDate.AddDays($i)
-
         $Button = New-Object System.Windows.Controls.Button
         $Button.Tag = $Date
         $Button.Margin = '1'
@@ -665,6 +659,7 @@ function Start-CalendarCompanion {
 
     # Get the time zone that Outlook uses for the signed-in user. This is used to request calendar events in the correct time zone.
     $script:GraphTimeZone = Get-OutlookTimeZone
+    $script:OutlookTimeZone = [TimeZoneInfo]::FindSystemTimeZoneById($script:GraphTimeZone)
     # Write-Host ("Outlook time zone: {0}" -f $script:GraphTimeZone)
 
     $Xaml = @"
@@ -785,8 +780,8 @@ function Start-CalendarCompanion {
     $script:PreviousDateButton = $script:Window.FindName('PreviousDateButton')
     $script:NextDateButton     = $script:Window.FindName('NextDateButton')
 
-    $script:SelectedDate  = [DateTime]::Today
-    $script:StripStartDate = [DateTime]::Today.AddDays(-3)
+    $script:SelectedDate  = (Get-OutlookLocalNow).Date
+    $script:StripStartDate = (Get-OutlookLocalNow).Date.AddDays(-3)
 
     Update-DateStrip
 
@@ -796,16 +791,16 @@ function Start-CalendarCompanion {
         Update-DateStrip
         Update-Calendar -Reason 'previous date'
     })
-
     
-$script:NextDateButton.Add_Click({
-    $script:SelectedDate = $script:SelectedDate.AddDays(1)
-    $script:StripStartDate = $script:SelectedDate.AddDays(-3)
+    $script:NextDateButton.Add_Click({
+        $script:SelectedDate = $script:SelectedDate.AddDays(1)
+        $script:StripStartDate = $script:SelectedDate.AddDays(-3)
 
-    Update-DateStrip
-    Update-Calendar -Reason 'next date'
+        Update-DateStrip
+        Update-Calendar -Reason 'next date'
 
-})
+    })
+
     $script:RefreshButton.Add_Click({
         Update-Calendar -Reason 'manual refresh'
     })
@@ -884,7 +879,7 @@ $script:NextDateButton.Add_Click({
 
     $script:Window.Add_StateChanged({
 
-    if ($script:Window.WindowState -eq [Windows.WindowState]::Minimized) {
+    If ($script:Window.WindowState -eq [Windows.WindowState]::Minimized) {
 
         $script:Window.ShowInTaskbar = $false
 
