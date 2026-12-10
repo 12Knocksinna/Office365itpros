@@ -7,7 +7,8 @@
 # Get-OfficeAIProvenance -Path "C:\Temp\AITest3.docx"
 
 # V1.0 10-Dec-2026
-# GitHub link: 
+# GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Get-OfficeAIProvenance.PS1
+# Article link: https::/office365itpros.com/2026/12/14/office-provenance-markers/
 
 function Get-OfficeAIProvenance {
     [CmdletBinding()]
