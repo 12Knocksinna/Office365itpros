@@ -390,6 +390,8 @@ ForEach ($G in $GroupsList ) {
     $DisplayName = $G.DisplayName
     $LastItemAddedtoTeamsOutput = $null
     $DaysSinceLastSPOActivity = $null
+    $TeamArchived = $false
+    $TeamDetails = $null
     $SPOStatus = "SPO: OK"; $MailboxStatus = "Mbx: OK"; $TeamsStatus = "Teams: OK"
     $GroupStatus = $DisplayName + " ["+ $GroupNumber +"/" + $Groups.Count + "]"
     Write-Progress -Activity "Analyzing and reporting group" -Status $GroupStatus -PercentComplete $CheckCount
@@ -540,6 +542,7 @@ ForEach ($G in $GroupsList ) {
         Try {
             $TeamDetails = Get-MgTeam -TeamId $G.ObjectId -Property Id, DisplayName, IsArchived -ErrorAction Stop
         } Catch {
+            $TeamArchived = $null
             Out-Null
         }
         If ([string]::IsNullOrWhitespace($TeamDetails)) {
@@ -552,6 +555,7 @@ ForEach ($G in $GroupsList ) {
                 }
                 $True { 
                     $DisplayName = $G.DisplayName + " (Archived team)" 
+                    $TeamArchived = $true
                     $ArchivedTeams++
                 }
             }
@@ -574,6 +578,7 @@ ForEach ($G in $GroupsList ) {
     # Generate a line for this group and store it in the report
     $ReportLine = [PSCustomObject][Ordered]@{
         GroupName               = $DisplayName
+        GroupId                 = $G.ObjectId
         ManagedBy               = $G.ManagedBy
 	    ContactEmail            = $G.GroupContact
         Visibility              = $G.Visibility
@@ -586,6 +591,7 @@ ForEach ($G in $GroupsList ) {
         "Number Teams messages" = $NumberOfChats
         "Days since last Teams activity" = $DaysSinceLastTeamsActivity
         "Teams status"          = $DaysSinceLastTeamsActivityFlag
+        "Team archive status"   = $TeamArchived
         "Last Email Inbox"      = $LastConversationOutput
         "Number Email Inbox"    = $NumberConversations
         "Last SPO Activity"     = $SPOLastActivityDate
