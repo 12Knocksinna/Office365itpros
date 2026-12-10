@@ -286,7 +286,7 @@ ForEach ($Group in $Groups) {
         If ($SPOData) {
             $SPOUsageDataAvailable = $true
             If ($SPOData.LastActivityDate) {
-                $SPOLastDateActivity = Get-Date $SPOData.LastActivityDate -format 'dd-MMM-yyyy HH:mm'
+                $SPOLastDateActivity = Get-Date $SPOData.LastActivityDate -format 'dd-MMM-yyyy'
             }
             $SPOStorageUsed = $SPOData.StorageUsed
             $SPOFileCount = $SPOData.FileCount
@@ -636,34 +636,356 @@ If (Test-Path $HtmlReportFile) {
     Remove-Item $HtmlReportFile -ErrorAction SilentlyContinue
 }
 
-$HeaderInfo = ("Generated for the {0} tenant on {1}" -f $OrgName, $RunDate)
+$ReportJson = ConvertTo-Json -InputObject @($Report) -Depth 5 -Compress
+$ReportJson = $ReportJson.Replace('<', '\u003c').Replace('>', '\u003e').Replace('&', '\u0026')
 
-$HtmlHead="<html>
-	   <style>
-	   BODY{font-family: Arial; font-size: 8pt;}
-	   H1{font-size: 28px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
-	   H2{font-size: 18px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
-	   H3{font-size: 16px; font-family: 'Segoe UI Light','Segoe UI','Lucida Grande',Verdana,Arial,Helvetica,sans-serif;}
-	   TABLE{border: 1px solid black; border-collapse: collapse; font-size: 8pt;}
-	   TH{border: 1px solid #969595; background: #dddddd; padding: 5px; color: #000000;}
-	   TD{border: 1px solid #969595; padding: 5px; }
-	   </style>
-	   <body>
-           <div align=center>
-           <p><h1>Microsoft 365 Groups and Teams Activity Report</h1></p>
-           <p><h3>Generated for " + $HeaderInfo + "</h3></p></div>"
+$HtmlTemplate = @'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Microsoft 365 Groups and Teams Activity Dashboard</title>
+<style>
+:root {
+    color-scheme: light;
+    font-family: "Segoe UI", Arial, sans-serif;
+    color: #202a36;
+    background: #f3f6fa;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+header { padding: 28px clamp(18px, 4vw, 56px); color: white; background: #142c4e; }
+header h1 { margin: 0 0 8px; font-size: clamp(24px, 3vw, 34px); font-weight: 600; }
+header p { margin: 0; color: #d3deec; }
+main { max-width: 1500px; margin: auto; padding: 24px clamp(14px, 3vw, 40px) 48px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+.card, .panel { background: white; border: 1px solid #dce3ec; border-radius: 10px; box-shadow: 0 2px 8px #172b4d0d; }
+.card { padding: 18px; }
+.card span { display: block; color: #59697d; font-size: 13px; }
+.card strong { display: block; margin-top: 7px; font-size: 28px; }
+.panel { margin-bottom: 18px; padding: 18px; }
+.panel h2 { margin: 0 0 14px; font-size: 18px; }
+.filters { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(150px, 1fr)); gap: 12px; align-items: end; }
+label { display: grid; gap: 6px; color: #48586b; font-size: 13px; font-weight: 600; }
+input, select, button { font: inherit; }
+input, select { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid #aebaca; border-radius: 6px; background: white; color: #202a36; }
+.status-bar { display: flex; overflow: hidden; min-height: 14px; border-radius: 8px; background: #e8edf3; }
+.status-bar span { min-width: 0; transition: width .2s ease; }
+.status-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; color: #59697d; font-size: 13px; }
+.dot { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; }
+.pass { background: #218739; }
+.issues { background: #cc8500; }
+.fail { background: #c23b3b; }
+.unknown { background: #76869a; }
+.table-wrap { overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 11px 10px; border-bottom: 1px solid #e4e9ef; text-align: left; vertical-align: middle; white-space: nowrap; }
+th { position: sticky; top: 0; background: #f5f7fa; color: #46576c; }
+th button { padding: 0; border: 0; background: transparent; color: inherit; font-weight: 700; cursor: pointer; }
+tbody tr:hover { background: #f7faff; }
+.link-button { padding: 0; border: 0; background: transparent; color: #0759a5; text-align: left; cursor: pointer; }
+.link-button:hover { text-decoration: underline; }
+.badge { display: inline-block; padding: 4px 8px; border-radius: 999px; background: #edf1f5; }
+.badge.pass { color: #176b2c; background: #e5f4e9; }
+.badge.issues { color: #805300; background: #fff2d6; }
+.badge.fail { color: #982d2d; background: #fde8e8; }
+.badge.unknown { color: #4d5b6b; background: #edf1f5; }
+.table-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 14px; color: #59697d; font-size: 13px; }
+.pager { display: flex; gap: 8px; }
+.pager button { padding: 7px 12px; border: 1px solid #aebaca; border-radius: 6px; background: white; cursor: pointer; }
+.pager button:disabled { opacity: .45; cursor: default; }
+.details { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 20px; margin: 0; }
+.details div { min-width: 0; }
+.details dt { color: #59697d; font-size: 12px; }
+.details dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.details a { color: #0759a5; }
+.empty { padding: 28px; color: #59697d; text-align: center; }
+footer { color: #657487; font-size: 12px; text-align: center; }
+@media (max-width: 760px) {
+    .filters { grid-template-columns: 1fr 1fr; }
+    .table-footer { align-items: flex-start; flex-direction: column; }
+}
+@media (max-width: 440px) { .filters { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+    <h1>Microsoft 365 Groups and Teams Activity</h1>
+    <p>Generated for __ORG_NAME__ on __RUN_DATE__ · Report Code __VERSION__</p>
+</header>
+<main>
+    <section class="cards" aria-label="Report summary">
+        <div class="card"><span>Groups scanned</span><strong id="total-groups">0</strong></div>
+        <div class="card"><span>Teams-enabled groups</span><strong id="teams-groups">0</strong></div>
+        <div class="card"><span>Archived Teams</span><strong id="archived-teams">0</strong></div>
+        <div class="card"><span>Groups with warnings</span><strong id="warning-groups">0</strong></div>
+    </section>
+    <section class="panel" aria-labelledby="results-heading">
+        <h2 id="results-heading">Overall results</h2>
+        <div id="status-bar" class="status-bar" role="img" aria-label="Overall result breakdown"></div>
+        <div id="status-legend" class="status-legend"></div>
+    </section>
+    <section class="panel filters" aria-label="Group filters">
+        <label>Search groups
+            <input id="search" type="search" placeholder="Name, ID, owner, or description">
+        </label>
+        <label>Overall result
+            <select id="result-filter">
+                <option value="">All results</option>
+                <option>Pass</option><option>Issues</option><option>Fail</option>
+            </select>
+        </label>
+        <label>Teams
+            <select id="team-filter">
+                <option value="">All groups</option>
+                <option value="yes">Teams-enabled</option>
+                <option value="no">Not Teams-enabled</option>
+            </select>
+        </label>
+        <label>Team archive status
+            <select id="archive-filter">
+                <option value="">All archive states</option>
+                <option value="archived">Archived</option>
+                <option value="active">Not archived</option>
+                <option value="unknown">Unknown</option>
+            </select>
+        </label>
+    </section>
+    <section class="panel" aria-label="Groups table">
+        <div class="table-wrap">
+            <table>
+                <thead><tr>
+                    <th><button data-sort="GroupName">Group</button></th>
+                    <th><button data-sort="Overall Result">Result</button></th>
+                    <th><button data-sort="Team Enabled">Team</button></th>
+                    <th><button data-sort="Team archive status">Teams archive status</button></th>
+                    <th><button data-sort="Members">Members</button></th>
+                    <th><button data-sort="External Guests">Guests</button></th>
+                    <th><button data-sort="Number Teams messages">Teams messages</button></th>
+                    <th><button data-sort="Last Teams message">Last Teams activity</button></th>
+                    <th><button data-sort="Last SPO Activity">Last SharePoint activity</button></th>
+                </tr></thead>
+                <tbody id="group-rows"></tbody>
+            </table>
+        </div>
+        <div class="table-footer">
+            <span id="row-count" aria-live="polite"></span>
+            <div class="pager">
+                <button id="previous-page" type="button">Previous</button>
+                <span id="page-number"></span>
+                <button id="next-page" type="button">Next</button>
+            </div>
+        </div>
+    </section>
+    <section id="group-details" class="panel" hidden aria-live="polite">
+        <h2 id="details-heading">Group details</h2>
+        <dl id="details-content" class="details"></dl>
+    </section>
+    <footer>Report created for __ORG_NAME__ · __GROUP_COUNT__ groups · Teams-enabled: __TEAMS_COUNT__ (__TEAMS_PERCENT__)</footer>
+</main>
+<script id="report-data" type="application/json">__REPORT_DATA__</script>
+<script>
+'use strict';
+const groups = JSON.parse(document.getElementById('report-data').textContent);
+const pageSize = 50;
+let currentPage = 0;
+let sortKey = 'GroupName';
+let sortDirection = 1;
+let visibleGroups = [];
 
-$HtmlBody = $Report | ConvertTo-Html -Fragment
-$HtmlTail = "<p>Report created for: " + $OrgName + "
-             </p>
-             <p>Number of groups scanned: " + ($Groups.Count) + "</p>" +
-             "<p>Number of potentially obsolete groups (based on document library activity): " + $ObsoleteSPOGroups + "</p>" +
-             "<p>Number of potentially obsolete groups (based on conversation activity): " + $ObsoleteEmailGroups + "<p>"+
-             "<p>Number of Teams-enabled groups    : " + ($Teams.Count) + "</p>" +
-             "<p>Percentage of Teams-enabled groups: " + $PercentTeams + "</body></html>" +
-             "<p>-----------------------------------------------------------------------------------------------------------------------------"+
-             "<p>Microsoft 365 Groups and Teams Activity Report <b>" + $Version + "</b>"	
-$HtmlReport = $HtmlHead + $HtmlBody + $HtmlTail
+const byId = id => document.getElementById(id);
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[char]));
+const displayValue = value => value === null || value === undefined || value === '' ? '—' : String(value);
+
+function resultClass(value) {
+    const result = String(value || '').toLowerCase();
+    return result === 'pass' || result === 'issues' || result === 'fail' ? result : 'unknown';
+}
+
+function setSummary() {
+    const teams = groups.filter(group => group['Team Enabled'] === true).length;
+    const archived = groups.filter(group => group['Team Enabled'] === true && group['Team archive status'] === true).length;
+    const warnings = groups.filter(group => Number(group.NumberWarnings) > 0).length;
+    byId('total-groups').textContent = groups.length.toLocaleString();
+    byId('teams-groups').textContent = teams.toLocaleString();
+    byId('archived-teams').textContent = archived.toLocaleString();
+    byId('warning-groups').textContent = warnings.toLocaleString();
+
+    const results = ['Pass', 'Issues', 'Fail'];
+    const counts = results.map(result => groups.filter(group => group['Overall Result'] === result).length);
+    const bar = byId('status-bar');
+    const legend = byId('status-legend');
+    results.forEach((result, index) => {
+        const segment = document.createElement('span');
+        segment.className = resultClass(result);
+        segment.style.width = groups.length ? `${counts[index] / groups.length * 100}%` : '0%';
+        segment.title = `${result}: ${counts[index]}`;
+        bar.appendChild(segment);
+        const item = document.createElement('span');
+        item.innerHTML = `<i class="dot ${resultClass(result)}"></i>${escapeHtml(result)}: ${counts[index].toLocaleString()}`;
+        legend.appendChild(item);
+    });
+}
+
+function getFilteredGroups() {
+    const search = byId('search').value.trim().toLocaleLowerCase();
+    const result = byId('result-filter').value;
+    const team = byId('team-filter').value;
+    const archive = byId('archive-filter').value;
+    const filtered = groups.filter(group => {
+        if (result && group['Overall Result'] !== result) return false;
+        if (team === 'yes' && group['Team Enabled'] !== true) return false;
+        if (team === 'no' && group['Team Enabled'] !== false) return false;
+        if (archive === 'archived' && !(group['Team Enabled'] === true && group['Team archive status'] === true)) return false;
+        if (archive === 'active' && !(group['Team Enabled'] === true && group['Team archive status'] === false)) return false;
+        if (archive === 'unknown' && !(group['Team Enabled'] === true && group['Team archive status'] == null)) return false;
+        if (search && !Object.values(group).some(value => String(value ?? '').toLocaleLowerCase().includes(search))) return false;
+        return true;
+    });
+
+    return filtered.sort((left, right) => {
+        const a = left[sortKey];
+        const b = right[sortKey];
+        if (a == null || a === '') return b == null || b === '' ? 0 : 1;
+        if (b == null || b === '') return -1;
+        if (['Last Teams message', 'Last SPO Activity', 'Date Created'].includes(sortKey)) {
+            const dateA = Date.parse(a);
+            const dateB = Date.parse(b);
+            if (Number.isFinite(dateA) && Number.isFinite(dateB)) return (dateA - dateB) * sortDirection;
+        }
+        if (typeof a === 'number' && typeof b === 'number') return (a - b) * sortDirection;
+        if (typeof a === 'boolean' && typeof b === 'boolean') return (Number(a) - Number(b)) * sortDirection;
+        if (['Members', 'External Guests', 'Number Teams messages'].includes(sortKey)) {
+            const numberA = Number(a);
+            const numberB = Number(b);
+            if (Number.isFinite(numberA) && Number.isFinite(numberB)) return (numberA - numberB) * sortDirection;
+        }
+        return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' }) * sortDirection;
+    });
+}
+
+function safeSiteLink(value) {
+    if (!value) return '—';
+    try {
+        const url = new URL(value);
+        if (url.protocol === 'https:') {
+            return `<a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`;
+        }
+    } catch { }
+    return escapeHtml(value);
+}
+
+function showDetails(group) {
+    const fields = [
+        ['Group ID', 'GroupId'], ['Description', 'Description'], ['Managed by', 'ManagedBy'],
+        ['Contact email', 'ContactEmail'], ['Visibility', 'Visibility'], ['Teams-enabled', 'Team Enabled'],
+        ['Members', 'Members'],
+        ['External guests', 'External Guests'], ['Sensitivity label', 'Sensitivity Label'],
+        ['Created', 'Date Created'], ['Group age (days)', 'Days Old'],
+        ['Teams messages', 'Number Teams messages'], ['Last Teams activity', 'Last Teams message'],
+        ['Team archive status', 'Team archive status'], ['Last email inbox activity', 'Last Email Inbox'],
+        ['Last SharePoint activity', 'Last SPO Activity'], ['SharePoint storage', 'SPO Storage Used (GB)'],
+        ['SharePoint files', 'Number SPO Files'], ['SharePoint site', 'SPO Site URL'],
+        ['Status', 'Status'], ['Overall result', 'Overall Result']
+    ];
+    byId('details-heading').textContent = group.GroupName || 'Group details';
+    byId('details-content').innerHTML = fields.map(([label, key]) => {
+        const value = group[key];
+        let rendered;
+        if (key === 'SPO Site URL') {
+            rendered = safeSiteLink(value);
+        } else if (key === 'Team archive status') {
+            const archiveStatus = group['Team Enabled'] !== true ? 'Not applicable'
+                : value === true ? 'Archived'
+                : value === false ? 'Not archived'
+                : 'Unknown';
+            rendered = escapeHtml(archiveStatus);
+        } else {
+            rendered = escapeHtml(displayValue(value));
+        }
+        return `<div><dt>${escapeHtml(label)}</dt><dd>${rendered}</dd></div>`;
+    }).join('');
+    byId('group-details').hidden = false;
+    byId('group-details').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function renderTable() {
+    visibleGroups = getFilteredGroups();
+    const pageCount = Math.max(1, Math.ceil(visibleGroups.length / pageSize));
+    currentPage = Math.min(currentPage, pageCount - 1);
+    const start = currentPage * pageSize;
+    const pageRows = visibleGroups.slice(start, start + pageSize);
+    const body = byId('group-rows');
+
+    if (pageRows.length === 0) {
+        body.innerHTML = '<tr><td class="empty" colspan="9">No groups match these filters.</td></tr>';
+    } else {
+        body.innerHTML = pageRows.map((group, index) => {
+            const result = group['Overall Result'] || 'Unknown';
+            const team = group['Team Enabled'] === true;
+            const archived = group['Team archive status'];
+            const archiveLabel = !team ? '—' : archived === true ? 'Archived' : archived === false ? 'Not archived' : 'Unknown';
+            return `<tr>
+                <td><button class="link-button" data-detail="${start + index}">${escapeHtml(group.GroupName || 'Unnamed group')}</button></td>
+                <td><span class="badge ${resultClass(result)}">${escapeHtml(result)}</span></td>
+                <td>${team ? 'Yes' : 'No'}</td>
+                <td>${escapeHtml(archiveLabel)}</td>
+                <td>${escapeHtml(displayValue(group.Members))}</td>
+                <td>${escapeHtml(displayValue(group['External Guests']))}</td>
+                <td>${escapeHtml(displayValue(group['Number Teams messages']))}</td>
+                <td>${escapeHtml(displayValue(group['Last Teams message']))}</td>
+                <td>${escapeHtml(displayValue(group['Last SPO Activity']))}</td>
+            </tr>`;
+        }).join('');
+    }
+
+    byId('row-count').textContent = `Showing ${visibleGroups.length ? start + 1 : 0}–${Math.min(start + pageSize, visibleGroups.length)} of ${visibleGroups.length.toLocaleString()} groups`;
+    byId('page-number').textContent = `Page ${currentPage + 1} of ${pageCount}`;
+    byId('previous-page').disabled = currentPage === 0;
+    byId('next-page').disabled = currentPage >= pageCount - 1;
+}
+
+function resetAndRender() {
+    currentPage = 0;
+    renderTable();
+}
+
+byId('search').addEventListener('input', resetAndRender);
+byId('result-filter').addEventListener('change', resetAndRender);
+byId('team-filter').addEventListener('change', resetAndRender);
+byId('archive-filter').addEventListener('change', resetAndRender);
+byId('previous-page').addEventListener('click', () => { currentPage--; renderTable(); });
+byId('next-page').addEventListener('click', () => { currentPage++; renderTable(); });
+byId('group-rows').addEventListener('click', event => {
+    const button = event.target.closest('[data-detail]');
+    if (button) showDetails(visibleGroups[Number(button.dataset.detail)]);
+});
+document.querySelectorAll('[data-sort]').forEach(button => {
+    button.addEventListener('click', () => {
+        const nextKey = button.dataset.sort;
+        sortDirection = sortKey === nextKey ? -sortDirection : 1;
+        sortKey = nextKey;
+        renderTable();
+    });
+});
+setSummary();
+renderTable();
+</script>
+</body>
+</html>
+'@
+
+$HtmlReport = $HtmlTemplate.
+    Replace('__ORG_NAME__', [System.Net.WebUtility]::HtmlEncode([string]$OrgName)).
+    Replace('__RUN_DATE__', [System.Net.WebUtility]::HtmlEncode([string]$RunDate)).
+    Replace('__VERSION__', [System.Net.WebUtility]::HtmlEncode([string]$Version)).
+    Replace('__GROUP_COUNT__', [string]$Groups.Count).
+    Replace('__TEAMS_COUNT__', [string]$Teams.Count).
+    Replace('__TEAMS_PERCENT__', [System.Net.WebUtility]::HtmlEncode([string]$PercentTeams)).
+    Replace('__REPORT_DATA__', $ReportJson)
 $HtmlReport | Out-File $HtmlReportFile  -Encoding utf8
 
 $Report | Out-GridView
