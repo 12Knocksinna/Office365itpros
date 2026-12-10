@@ -185,10 +185,11 @@ Write-Host "Retrieving SharePoint Online site usage data..."
 $TempFile = [System.IO.Path]::GetTempFileName()
 Remove-Item -Path $TempFile -ErrorAction SilentlyContinue
 $Uri = "https://graph.microsoft.com/v1.0/reports/getSharePointSiteUsageDetail(period='D180')"
-
 Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputFilePath $TempFile
+
 [array]$SPOUsage = Import-Csv -Path $TempFile -ErrorAction SilentlyContinue
 If ($SPOUsage) {
+    Write-Host "SharePoint Online usage data successfully retrieved..."
     Remove-Item -Path $TempFile -ErrorAction SilentlyContinue
 } Else {
     Write-Host "Cannot retrieve SharePoint Online usage data"
@@ -378,7 +379,7 @@ Clear-Host
 Write-Host ("Fetching data for {0} Microsoft 365 Groups took {1} seconds" -f $Groups.Count, (($S2 - $S1).TotalSeconds))
 
 # Set up progress bar and create output list
-$ProgDelta = 100/($Groups.Count); $CheckCount = 0; $GroupNumber = 0
+$GroupNumber = 0
 $Report = [System.Collections.Generic.List[Object]]::new() 
 
 [int]$ArchivedTeams = 0
@@ -393,9 +394,12 @@ ForEach ($G in $GroupsList ) {
     $TeamArchived = $false
     $TeamDetails = $null
     $SPOStatus = "SPO: OK"; $MailboxStatus = "Mbx: OK"; $TeamsStatus = "Teams: OK"
-    $GroupStatus = $DisplayName + " ["+ $GroupNumber +"/" + $Groups.Count + "]"
-    Write-Progress -Activity "Analyzing and reporting group" -Status $GroupStatus -PercentComplete $CheckCount
-    $CheckCount += $ProgDelta;  $ObsoleteReportLine = $DisplayName
+
+    Write-Progress -Activity "Analyzing Microsoft 365 groups" `
+    -Status ("Group {0} of {1}: {2}" -f $GroupNumber, $Groups.Count, $DisplayName) `
+    -PercentComplete ([math]::Round(100 * $GroupNumber / $Groups.Count))
+
+    $ObsoleteReportLine = $DisplayName
     
     $NumberWarnings = 0;   $NumberofChats = 0;  $TeamsEnabled = $False;  [string]$LastItemAddedtoTeams = "N/A";  $ObsoleteReportLine = $Null
      
@@ -607,6 +611,7 @@ ForEach ($G in $GroupsList ) {
     $Report.Add($ReportLine)  
 
 $S3 = Get-Date
+Write-Progress -Activity "Analyzing Microsoft 365 groups" -Completed
 $TotalSeconds = [math]::round(($S3-$S2).TotalSeconds,2)
 $SecondsPerGroup = [math]::round(($TotalSeconds/$GroupNumber),2)
 Write-Host "Processed" $GroupNumber "groups in" $TotalSeconds "- Currently processing at" $SecondsPerGroup "seconds per group"
