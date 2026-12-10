@@ -84,6 +84,11 @@ ForEach ($Team in $TeamsData) {
     "Sites.Read.All", "Organization.Read.All", "Group-Conversation.Read.All", "ReportSettings.ReadWrite.All", `
     "Team.ReadBasic.All"
 
+# The values for the Entra ID app registration, tenant identifier, and the thumbprint of the certificate uploaded to
+# the Entra ID app registration will differ for you. These values are only for demonstration purposes. Make sure that 
+# you create an app registration, assign consent for the required application permissions, upload an X.509 
+# certificate to the app, and insert the correct values (available from Entra ID) here before attempting to run 
+# the script.
 $AppId = "a28e1143-88e3-492b-bf82-24c4a47ada63"
 $TenantId = "a662313f-14fc-43a2-9a7a-d2e27f4f3478"
 $CertificateThumbprint = 'A43876D6692CF5366FE872175B5CE27482774C26'
