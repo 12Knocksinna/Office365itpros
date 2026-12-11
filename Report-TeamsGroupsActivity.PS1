@@ -469,11 +469,11 @@ Clear-Host
 
 $FetchDuration = $S2 - $S1
 Write-Host ("Fetching data for {0} Microsoft 365 Groups took {1}" -f $Groups.Count, (Format-ElapsedTime -Duration $FetchDuration))
+Write-Host "Now building the report..."
 
 # Set up progress bar and create output list
 $GroupNumber = 0
 $Report = [System.Collections.Generic.List[Object]]::new() 
-
 [int]$ArchivedTeams = 0
 
 # Main loop
@@ -486,9 +486,9 @@ ForEach ($G in $GroupsList ) {
     $TeamArchived = $false
     $TeamDetails = $null
     $SPOStatus = "SPO: OK"; $MailboxStatus = "Mbx: OK"; $TeamsStatus = "Teams: OK"
-
+    $PSStyle.Progress.View = 'Classic'
     Write-Progress -Activity "Analyzing Microsoft 365 groups" -Status ("Group {0} of {1}: {2}" -f $GroupNumber, $Groups.Count, $DisplayName) `
-        -PercentComplete ([math]::Round(100 * $GroupNumber / $Groups.Count))
+        -PercentComplete ([math]::Round(100 * $GroupNumber / $Groups.Count)) -ProgressAction Continue
 
     $ObsoleteReportLine = $DisplayName
     $NumberWarnings = 0;   $NumberofChats = 0;  $TeamsEnabled = $False;  [string]$LastItemAddedtoTeams = "N/A";  $ObsoleteReportLine = $Null
@@ -696,8 +696,6 @@ ForEach ($G in $GroupsList ) {
     }
     $Report.Add($ReportLine)  
 
-$S3 = Get-Date
-Write-Progress -Activity "Analyzing Microsoft 365 groups" -Completed
 # # Debug lines
 # $TotalSeconds = [math]::round(($S3-$S2).TotalSeconds,2)
 # $SecondsPerGroup = [math]::round(($TotalSeconds/$GroupNumber),2)
@@ -705,6 +703,8 @@ Write-Progress -Activity "Analyzing Microsoft 365 groups" -Completed
 #End of main loop
 }
 
+$S3 = Get-Date
+Write-Progress -Activity "Analyzing Microsoft 365 groups" -Completed
 $OverallElapsed = $S3 - $S1
 
 # All usage data is read, so if necessary, reset tenant obfuscation settings to True
