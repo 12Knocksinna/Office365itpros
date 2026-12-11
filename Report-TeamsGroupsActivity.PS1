@@ -15,6 +15,7 @@
 # Group.ReadBasic.All, Reports.Read.All, User.Read.All, GroupMember.Read.All, Sites.Read.All, Organization.Read.All (or Directory.Read.All)
 # Requires Member.Read.Hidden if any of the groups have hidden members
 #
+# V6.0 11-Dec-2026
 #+-------------------------- Functions etc. -------------------------
 
 Function Get-TeamsStats {
@@ -24,9 +25,11 @@ Function Get-TeamsStats {
 $TempFile = [System.IO.Path]::GetTempFileName()
 Remove-Item -Path $TempFile -ErrorAction SilentlyContinue
 
-Get-MgReportTeamActivityDetail -Period D180 -Outfile $TempFile -ErrorAction SilentlyContinue
-[array]$TeamsData = Import-Csv -Path $TempFile -ErrorAction SilentlyContinue
-If ($null -eq $TeamsData ) {
+$Uri = "https://graph.microsoft.com/v1.0/reports/getTeamsTeamActivityDetail(period='D180')"
+Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputFilePath $TempFile
+# Get-MgReportTeamActivityDetail -Period D180 -Outfile $TempFile -ErrorAction SilentlyContinue
+[array]$TeamsData = Import-Csv -Path $TempFile -ErrorAction SilentlyContinue 
+If ($TeamsData.count -eq 0) {
     Write-Host "No Teams usage data found - continuing without Teams data"
     Return $Null
 } Else {
@@ -78,6 +81,86 @@ ForEach ($Team in $TeamsData) {
    $TeamsDataHash
 }
 
+Function Get-M365GroupsWithBatch {
+    [CmdletBinding()]
+    Param (
+        [Parameter()]
+        [ValidateRange(1, 999)]
+        [int]$PageSize = 500
+    )
+
+    # Function to fetch Microsoft 365 Groups using JSON batching
+    $Filter = "groupTypes/any(c:c eq 'Unified')"
+    $Properties = "id,displayName,createdDateTime,renewedDateTime,visibility,description,assignedLabels,resourceBehaviorOptions,ResourceProvisioningOptions"
+    $InitialUrl = "/groups?`$filter=$([System.Uri]::EscapeDataString($Filter))&`$select=$([System.Uri]::EscapeDataString($Properties))&`$top=$PageSize"
+    $PendingUrls = [System.Collections.Generic.Queue[string]]::new()
+    $PendingUrls.Enqueue($InitialUrl)
+    $Groups = [System.Collections.Generic.List[Object]]::new()
+    $RequestId = 0
+
+    While ($PendingUrls.Count -gt 0) {
+        $RequestId++
+        $PageUrl = $PendingUrls.Dequeue()
+        $BatchBody = @{
+            requests = @(
+                @{
+                    id     = [string]$RequestId
+                    method = "GET"
+                    url    = $PageUrl
+                }
+            )
+        }
+
+        Try {
+            $BatchResponse = Invoke-MgGraphRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/`$batch" `
+                -Body ($BatchBody | ConvertTo-Json -Depth 5) -ContentType "application/json" -ErrorAction Stop
+        } Catch {
+            Throw ("Microsoft Graph group batch request failed: {0}" -f $_.Exception.Message)
+        }
+
+        $PageResponse = @($BatchResponse.responses | Where-Object { [string]$_.id -eq [string]$RequestId } | Select-Object -First 1)
+        If ($PageResponse.Count -eq 0) {
+            Throw ("Microsoft Graph batch response did not contain request {0}." -f $RequestId)
+        }
+
+        $StatusCode = [int]$PageResponse[0].status
+        If ($StatusCode -lt 200 -or $StatusCode -ge 300) {
+            $ErrorMessage = $PageResponse[0].body.error.message
+            If ([string]::IsNullOrWhiteSpace($ErrorMessage)) {
+                $ErrorMessage = "No error details were returned."
+            }
+            Throw ("Microsoft Graph group request failed with HTTP {0}: {1}" -f $StatusCode, $ErrorMessage)
+        }
+
+        foreach ($Group in @($PageResponse[0].body.value)) {
+            If ($null -ne $Group) {
+                $Groups.Add($Group)
+            }
+        }
+
+        $NextLink = $PageResponse[0].body.'@odata.nextLink'
+        If ($NextLink) {
+            $NextUri = [System.Uri]$NextLink
+            If ($NextUri.Host -ne "graph.microsoft.com" -or $NextUri.AbsolutePath -notlike "/v1.0/*") {
+                Throw "Microsoft Graph returned an unexpected group pagination URL."
+            }
+            $PendingUrls.Enqueue($NextUri.PathAndQuery -replace '^/v1\.0', '')
+        }
+    }
+
+    $Groups.ToArray()
+}
+
+Function Format-ElapsedTime {
+    [CmdletBinding()]
+    Param (
+        [Parameter(Mandatory)]
+        [timespan]$Duration
+    )
+
+    "{0:00}:{1:00}:{2:00}" -f [math]::Floor($Duration.TotalHours), $Duration.Minutes, $Duration.Seconds
+}
+
 # --- Start of main script ---
 # Connect to the Microsoft Graph using the Microsoft Graph PowerShell SDK. The script needs the following application permissions:
 [array]$RequiredApplicationPermissions = "Group.ReadBasic.All", "Reports.Read.All", "User.Read.All", "GroupMember.Read.All", `
@@ -105,6 +188,10 @@ If ($GraphContext.AuthType -ne "AppOnly" -or $GraphContext.TenantId -ne $TenantI
     throw "Expected an app-only Graph connection for the configured tenant and app."
 }
 
+$Version = "V6.0"
+Write-Host ("Teams and Groups Activity Report {0} starting up..." -f $Version)
+$ProgressPreference = 'SilentlyContinue'
+
 Try {
     $OrgName = (Get-MgOrganization -ErrorAction Stop).displayName 
 } Catch {
@@ -112,8 +199,6 @@ Try {
     permissions to make sure that they include {0}. {1}" -f ($RequiredApplicationPermissions -join ', '), $($_.Exception.Message))
 }
 
-$Version = "V6.0"
-Write-Host ("Teams and Groups Activity Report {0} starting up..." -f $Version)
 $WarningEmailDate = (Get-Date).AddDays(-365); $Today = (Get-Date)
 $TeamsEnabled = $False; $ObsoleteSPOGroups = 0; $ObsoleteEmailGroups = 0; $ArchivedTeams = 0
 $WarningEmailDate = (Get-Date).AddDays(-365)
@@ -149,10 +234,9 @@ $TeamsUsageHash = Get-TeamsStats
 # Get Microsoft 365 Groups
 Write-Host "Fetching a list of Microsoft 365 Groups..."
 Try {
-    [array]$Groups = Get-MgGroup -Filter "groupTypes/any(c:c eq 'Unified')" -All -ErrorAction Stop `
-        -Property "id,displayName,createdDateTime,renewedDateTime,visibility,description,assignedLabels,resourceBehaviorOptions" | Sort-Object DisplayName
+    [array]$Groups = Get-M365GroupsWithBatch -PageSize 500 | Sort-Object DisplayName
 } Catch {
-    Write-Host "Error fetching groups - check that the app has the Group.ReadBasic.All permission"
+    Write-Host ("Error fetching groups - check that the app has the Group.ReadBasic.All permission. {0}" -f $_.Exception.Message)
     break
 }
 
@@ -248,6 +332,8 @@ ForEach ($Site in $SPOUsage) {
     }
 }
 
+$ProgressPreference = 'Continue'
+
 $i = 0
 $GroupsList = [System.Collections.Generic.List[Object]]::new()
 ForEach ($Group in $Groups) { 
@@ -334,6 +420,7 @@ ForEach ($Group in $Groups) {
         GroupContact     = $GroupOwnerEmail
         GroupMembers     = $GroupMemberCount
         GuestMembers     = $GuestMemberCount
+        HasOwners        = [bool]$GroupOwners
         SharePointURL    = $SiteURL
         SharePointDocLib = $SharePointDocLib
         SPOUsageDataAvailable = $SPOUsageDataAvailable
@@ -354,7 +441,11 @@ Write-Host "Getting information about team-enabled groups..."
 # Get Teams
 $TeamsHash = @{}    
 Try {
-    [array]$Teams = Get-MgTeam -All -Property CreatedDateTime, Description, DisplayName, Id, IsArchived -ErrorAction Stop
+    # Because we have already fetched Microsoft 365 groups, using a client-side filter is the most efficient way 
+    # to fetch the set of teams, especially in large tenants. If it's felt necessary to ask the Graph to find the
+    # set of teams, use the Get-MgTeam command.
+    [array]$Teams = $Groups | Where-Object {$_.ResourceProvisioningOptions -eq 'Team'}
+    # [array]$Teams = Get-MgTeam -All -ErrorAction Stop
     Write-Host ("Found {0} Teams out of {1} Microsoft 365 groups" -f $Teams.count, $Groups.count)
 } Catch {
     Write-Host "Error fetching Teams from the tenant - continuing without Teams data"
@@ -376,7 +467,8 @@ If (!$Teams.Count) {
 $S2 = Get-Date # End of fetching
 Clear-Host
 
-Write-Host ("Fetching data for {0} Microsoft 365 Groups took {1} seconds" -f $Groups.Count, (($S2 - $S1).TotalSeconds))
+$FetchDuration = $S2 - $S1
+Write-Host ("Fetching data for {0} Microsoft 365 Groups took {1}" -f $Groups.Count, (Format-ElapsedTime -Duration $FetchDuration))
 
 # Set up progress bar and create output list
 $GroupNumber = 0
@@ -395,12 +487,10 @@ ForEach ($G in $GroupsList ) {
     $TeamDetails = $null
     $SPOStatus = "SPO: OK"; $MailboxStatus = "Mbx: OK"; $TeamsStatus = "Teams: OK"
 
-    Write-Progress -Activity "Analyzing Microsoft 365 groups" `
-    -Status ("Group {0} of {1}: {2}" -f $GroupNumber, $Groups.Count, $DisplayName) `
-    -PercentComplete ([math]::Round(100 * $GroupNumber / $Groups.Count))
+    Write-Progress -Activity "Analyzing Microsoft 365 groups" -Status ("Group {0} of {1}: {2}" -f $GroupNumber, $Groups.Count, $DisplayName) `
+        -PercentComplete ([math]::Round(100 * $GroupNumber / $Groups.Count))
 
     $ObsoleteReportLine = $DisplayName
-    
     $NumberWarnings = 0;   $NumberofChats = 0;  $TeamsEnabled = $False;  [string]$LastItemAddedtoTeams = "N/A";  $ObsoleteReportLine = $Null
      
     # Group Age
@@ -414,18 +504,16 @@ ForEach ($G in $GroupsList ) {
     If ($GroupIsTeamEnabled -eq $False -and $G.GroupType -ne "Yammer group") { 
     # Not a Teams-enabled group and not a Yammer, so check the conversations in the group Inbox.
         Try {  
-            [array]$Conversations = Get-MgGroupConversation -GroupId $G.ObjectId -All
+            $ConversationCount = Get-MgGroupConversationCount -GroupId $G.ObjectId
         } Catch {
             Write-Host ("Can't read conversations from the group mailbox for {0} - continuing." -f $G.DisplayName)
-            $Conversations = $Null
+            $ConversationCount = 0
         }
-        If ($Conversations.count -eq 0) {
+        If ($ConversationCount -eq 0) {
             $LastConversationOutput = "No items found"
             [System.Nullable[datetime]]$LastConversation = $null
-            $NumberConversations = 0
         } Else {
-            $NewestItem = $Conversations | Sort-Object {$_.LastDeliveredDateTime -as [datetime]} -Descending | Select-Object -First 1
-            $NumberConversations = $Conversations.count
+            $NewestItem = Get-MgGroupConversation -GroupId $G.ObjectId -Top 1
             $LastConversation = $NewestItem.LastDeliveredDateTime    
             $LastConversationOutput = Get-Date $LastConversation -format 'dd-MMM-yyyy HH:mm'   
         }
@@ -437,20 +525,20 @@ ForEach ($G in $GroupsList ) {
             $ObsoleteEmailGroups++
             $NumberWarnings++ 
         } Else { # Some conversations exist - but if there are fewer than 20, we should flag this...
-            If ($NumberConversations -lt 20) {
-                $ObsoleteReportLine = $ObsoleteReportLine + "Only " + $NumberConversations + " Outlook conversation item(s) found."
+            If ($ConversationCount -lt 20) {
+                $ObsoleteReportLine = $ObsoleteReportLine + "Only " + $ConversationCount + " Outlook conversation item(s) found."
                 $MailboxStatus = "Low number of conversations"
                 $NumberWarnings++
             }
         }
     } ElseIf ($G.GroupType -eq "Yammer group") { 
-        $NumberConversations = "Viva Engage"
+        $ConversationCount = 0
         $LastConversation = $null
         $DisplayName = ("{0} (Viva Engage group)" -f $DisplayName)
         $LastConversationOutput = $null
     } Else {
         $LastConversation = $null
-        $NumberConversations = "N/A" 
+        $ConversationCount = 0
         $LastConversationOutput = $null
   } 
 
@@ -487,6 +575,7 @@ ForEach ($G in $GroupsList ) {
     # Write-Host "Processing" $G.DisplayName
     # If the group is team-enabled, find the date of the last Teams conversation compliance record
     $TeamsUsageAvailable = $false
+    $TeamsActivityStatus = $null
 
     If ($GroupIsTeamEnabled) {
         $GroupType = "Teams"
@@ -502,7 +591,7 @@ ForEach ($G in $GroupsList ) {
             $DaysSinceLastTeamsActivity = $null
             $LastItemAddedToTeams = $null
             $LastItemAddedToTeamsOutput = $null
-            $DaysIndicator = $false
+            $TeamsActivityStatus = "Usage data unavailable"
             $TeamsStatus = "Teams: Usage data unavailable"
         } Else {
             $TeamsUsageAvailable = $true
@@ -511,7 +600,7 @@ ForEach ($G in $GroupsList ) {
             If ([string]::IsNullOrWhiteSpace($ThisTeamData.LastActivity) -or
                 $ThisTeamData.LastActivity -eq "More than 180 days ago") {
                 $DaysSinceLastTeamsActivity = 181
-                $DaysIndicator = $true
+                $TeamsActivityStatus = "No activity reported in the last 180 days"
                 $LastItemAddedToTeams = $null
                 $LastItemAddedToTeamsOutput = $null
             } Else {
@@ -519,7 +608,6 @@ ForEach ($G in $GroupsList ) {
                 $LastItemAddedToTeams = $LastActivityDate
                 $LastItemAddedToTeamsOutput = Get-Date $LastActivityDate -Format "dd-MMM-yyyy"
                 $DaysSinceLastTeamsActivity = (New-TimeSpan -Start $LastActivityDate -End $Today).Days
-                $DaysIndicator = $false
             }
         }
     } Else {
@@ -527,7 +615,6 @@ ForEach ($G in $GroupsList ) {
         $DaysSinceLastTeamsActivity = $null
         $LastItemAddedToTeams = $null
         $LastItemAddedToTeamsOutput = $null
-        $DaysIndicator = $false
     }   
 
     If ($TeamsUsageAvailable) {
@@ -537,7 +624,11 @@ ForEach ($G in $GroupsList ) {
         }
         If ($DaysSinceLastTeamsActivity -gt 90) {
             $NumberWarnings++
-            $TeamsStatus = ("{0} last item added {1} days ago" -f $TeamsStatus, $DaysSinceLastTeamsActivity)
+            If ($TeamsActivityStatus) {
+                $TeamsStatus = ("{0}; {1}" -f $TeamsStatus, $TeamsActivityStatus)
+            } Else {
+                $TeamsStatus = ("{0} last item added {1} days ago" -f $TeamsStatus, $DaysSinceLastTeamsActivity)
+            }
         }
     }
 
@@ -573,12 +664,6 @@ ForEach ($G in $GroupsList ) {
     If ($NumberWarnings -gt 1) { $OverallStatus = "Issues"}
     If ($NumberWarnings -gt 2) { $OverallStatus = "Fail" }
     
-    If ($DaysIndicator) {
-        $DaysSinceLastTeamsActivityFlag = "No Teams activity data available"
-    } Else {
-        $DaysSinceLastTeamsActivityFlag = $null
-    }
-
     # Generate a line for this group and store it in the report
     $ReportLine = [PSCustomObject][Ordered]@{
         GroupName               = $DisplayName
@@ -588,16 +673,17 @@ ForEach ($G in $GroupsList ) {
         Visibility              = $G.Visibility
         Members                 = $G.GroupMembers
         "External Guests"       = $G.GuestMembers
+        "Has Owners"            = $G.HasOwners
         Description             = $G.Description
         "Sensitivity Label"     = $G.Label
         "Team Enabled"          = $TeamsEnabled
         "Last Teams message"    = $LastItemAddedtoTeamsOutput
         "Number Teams messages" = $NumberOfChats
         "Days since last Teams activity" = $DaysSinceLastTeamsActivity
-        "Teams status"          = $DaysSinceLastTeamsActivityFlag
+        "Teams status"          = $TeamsActivityStatus
         "Team archive status"   = $TeamArchived
         "Last Email Inbox"      = $LastConversationOutput
-        "Number Email Inbox"    = $NumberConversations
+        "Number Email Inbox"    = $ConversationCount
         "Last SPO Activity"     = $SPOLastActivityDate
         "SPO Storage Used (GB)" = $SPOStorageUsed
         "Number SPO Files"      = $SPOFileCount
@@ -612,13 +698,14 @@ ForEach ($G in $GroupsList ) {
 
 $S3 = Get-Date
 Write-Progress -Activity "Analyzing Microsoft 365 groups" -Completed
-$TotalSeconds = [math]::round(($S3-$S2).TotalSeconds,2)
-$SecondsPerGroup = [math]::round(($TotalSeconds/$GroupNumber),2)
-Write-Host "Processed" $GroupNumber "groups in" $TotalSeconds "- Currently processing at" $SecondsPerGroup "seconds per group"
+# # Debug lines
+# $TotalSeconds = [math]::round(($S3-$S2).TotalSeconds,2)
+# $SecondsPerGroup = [math]::round(($TotalSeconds/$GroupNumber),2)
+# Write-Host "Processed" $GroupNumber "groups in" $TotalSeconds "- Currently processing at" $SecondsPerGroup "seconds per group"
 #End of main loop
 }
 
-$OverallElapsed = [math]::round(($S3-$S1).TotalSeconds,2)
+$OverallElapsed = $S3 - $S1
 
 # All usage data is read, so if necessary, reset tenant obfuscation settings to True
 If ($ObfuscationChanged) {
@@ -641,7 +728,29 @@ If (Test-Path $HtmlReportFile) {
     Remove-Item $HtmlReportFile -ErrorAction SilentlyContinue
 }
 
-$ReportJson = ConvertTo-Json -InputObject @($Report) -Depth 5 -Compress
+$HtmlReportData = foreach ($Line in $Report) {
+    $HtmlLine = [ordered]@{}
+    foreach ($Property in $Line.PSObject.Properties) {
+        $Value = $Property.Value
+        If ($Property.Name -in @("Last Teams message", "Last SPO Activity", "Date Created") -and
+            -not [string]::IsNullOrWhiteSpace([string]$Value)) {
+            $DateFormat = If ($Property.Name -eq "Date Created") { "dd-MMM-yyyy HH:mm" } Else { "dd-MMM-yyyy" }
+            $DateValue = [datetime]::ParseExact(
+                [string]$Value,
+                $DateFormat,
+                [System.Globalization.CultureInfo]::CurrentCulture
+            )
+            $Value = If ($Property.Name -eq "Date Created") {
+                $DateValue.ToString("yyyy-MM-ddTHH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture)
+            } Else {
+                $DateValue.ToString("yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
+            }
+        }
+        $HtmlLine[$Property.Name] = $Value
+    }
+    [PSCustomObject]$HtmlLine
+}
+$ReportJson = ConvertTo-Json -InputObject @($HtmlReportData) -Depth 5 -Compress
 $ReportJson = $ReportJson.Replace('<', '\u003c').Replace('>', '\u003e').Replace('&', '\u0026')
 
 $HtmlTemplate = @'
@@ -671,7 +780,7 @@ main { max-width: 1500px; margin: auto; padding: 24px clamp(14px, 3vw, 40px) 48p
 .card strong { display: block; margin-top: 7px; font-size: 28px; }
 .panel { margin-bottom: 18px; padding: 18px; }
 .panel h2 { margin: 0 0 14px; font-size: 18px; }
-.filters { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(150px, 1fr)); gap: 12px; align-items: end; }
+.filters { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(4, minmax(150px, 1fr)); gap: 12px; align-items: end; }
 label { display: grid; gap: 6px; color: #48586b; font-size: 13px; font-weight: 600; }
 input, select, button { font: inherit; }
 input, select { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid #aebaca; border-radius: 6px; background: white; color: #202a36; }
@@ -756,6 +865,13 @@ footer { color: #657487; font-size: 12px; text-align: center; }
                 <option value="unknown">Unknown</option>
             </select>
         </label>
+        <label>Group owners
+            <select id="owner-filter">
+                <option value="">All groups</option>
+                <option value="yes">Has owners</option>
+                <option value="no">No owners</option>
+            </select>
+        </label>
     </section>
     <section class="panel" aria-label="Groups table">
         <div class="table-wrap">
@@ -805,6 +921,21 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 }[char]));
 const displayValue = value => value === null || value === undefined || value === '' ? '—' : String(value);
 
+function formatReportDate(value, includeTime = false) {
+    if (!value) return '—';
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    const date = dateOnly
+        ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+        : new Date(value);
+    if (!Number.isFinite(date.getTime())) return String(value);
+    const options = { day: '2-digit', month: 'short', year: 'numeric' };
+    if (includeTime) {
+        options.hour = '2-digit';
+        options.minute = '2-digit';
+    }
+    return new Intl.DateTimeFormat(undefined, options).format(date);
+}
+
 function resultClass(value) {
     const result = String(value || '').toLowerCase();
     return result === 'pass' || result === 'issues' || result === 'fail' ? result : 'unknown';
@@ -840,6 +971,7 @@ function getFilteredGroups() {
     const result = byId('result-filter').value;
     const team = byId('team-filter').value;
     const archive = byId('archive-filter').value;
+    const owners = byId('owner-filter').value;
     const filtered = groups.filter(group => {
         if (result && group['Overall Result'] !== result) return false;
         if (team === 'yes' && group['Team Enabled'] !== true) return false;
@@ -847,6 +979,8 @@ function getFilteredGroups() {
         if (archive === 'archived' && !(group['Team Enabled'] === true && group['Team archive status'] === true)) return false;
         if (archive === 'active' && !(group['Team Enabled'] === true && group['Team archive status'] === false)) return false;
         if (archive === 'unknown' && !(group['Team Enabled'] === true && group['Team archive status'] == null)) return false;
+        if (owners === 'yes' && group['Has Owners'] !== true) return false;
+        if (owners === 'no' && group['Has Owners'] !== false) return false;
         if (search && !Object.values(group).some(value => String(value ?? '').toLocaleLowerCase().includes(search))) return false;
         return true;
     });
@@ -908,6 +1042,8 @@ function showDetails(group) {
                 : value === false ? 'Not archived'
                 : 'Unknown';
             rendered = escapeHtml(archiveStatus);
+        } else if (['Date Created', 'Last Teams message', 'Last SPO Activity'].includes(key)) {
+            rendered = escapeHtml(formatReportDate(value, key === 'Date Created'));
         } else {
             rendered = escapeHtml(displayValue(value));
         }
@@ -941,8 +1077,8 @@ function renderTable() {
                 <td>${escapeHtml(displayValue(group.Members))}</td>
                 <td>${escapeHtml(displayValue(group['External Guests']))}</td>
                 <td>${escapeHtml(displayValue(group['Number Teams messages']))}</td>
-                <td>${escapeHtml(displayValue(group['Last Teams message']))}</td>
-                <td>${escapeHtml(displayValue(group['Last SPO Activity']))}</td>
+                <td>${escapeHtml(formatReportDate(group['Last Teams message']))}</td>
+                <td>${escapeHtml(formatReportDate(group['Last SPO Activity']))}</td>
             </tr>`;
         }).join('');
     }
@@ -962,6 +1098,7 @@ byId('search').addEventListener('input', resetAndRender);
 byId('result-filter').addEventListener('change', resetAndRender);
 byId('team-filter').addEventListener('change', resetAndRender);
 byId('archive-filter').addEventListener('change', resetAndRender);
+byId('owner-filter').addEventListener('change', resetAndRender);
 byId('previous-page').addEventListener('click', () => { currentPage--; renderTable(); });
 byId('next-page').addEventListener('click', () => { currentPage++; renderTable(); });
 byId('group-rows').addEventListener('click', event => {
@@ -1006,7 +1143,7 @@ Write-Host ("Number of Teams-enabled groups:                                  {0
 Write-Host ("Number of archived teams:                                        {0}" -f $ArchivedTeams)
 Write-Host ("Percentage of Teams-enabled groups:                              {0}" -f $PercentTeams)
 Write-Host " "
-Write-Host "Total Elapsed time: " $OverAllElapsed "seconds"
+Write-Host ("Total Elapsed time: {0}" -f (Format-ElapsedTime -Duration $OverallElapsed))
 
 # If the ImportExcel module is available, generate an Excel worksheet. Else generate a CSV file.
 If (Get-Module ImportExcel -ListAvailable) {
