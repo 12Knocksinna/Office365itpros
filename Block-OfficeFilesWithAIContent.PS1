@@ -139,6 +139,9 @@ function Get-DriveItems {
             "Detected" {
                 # AI Provenance Marker is present. Office does not remove the marker, so don't do anything
             }
+            "Protected" {
+                # File is protected by a sensitivity label with encryption, so don't do anything
+            }
             "Scanned" {
                 # File was previously scanned, so check to see if we should scan again
                 If ($DaysSinceLastScan -ge $DateThresholdForCheck){
