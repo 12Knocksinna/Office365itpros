@@ -109,6 +109,7 @@ function Get-DriveItems {
     # Create a list of files that need to be checked for the AI Provenance marker
     $FilesToMark = [System.Collections.Generic.List[Object]]::new()
     # Process the files to check if it has an AI provenance marker
+    Write-Host "Checking files for current status..."
     ForEach ($File in $Files) { 
         $DaysSinceLastScan = [double]::PositiveInfinity
         # Check the value of the AIProvenance columns
@@ -169,6 +170,7 @@ function Get-DriveItems {
         }
     }
 
+    Write-Host "Checking files for AI provenance marker..."
     ForEach ($MarkedFile in $FilesToMark) {
 
         $AIMarkerPresent = $false; $UpdateMetadata = $false
@@ -186,7 +188,10 @@ function Get-DriveItems {
             Write-Host ("Error reading sensitivity label data from file {0}" -f $MarkedFile.Name) -ForegroundColor Yellow
         } 
 
-        $SLProtectionThisFile = $SLProtection[$PresentSensitivityLabelId]
+        $SLProtectionThisFile = $false
+        If ($null -ne $PresentSensitivityLabelId) {
+            $SLProtectionThisFile = $SLProtection[$PresentSensitivityLabelId]
+        }
 
         If ($PresentSensitivityLabelId -and $SLProtectionThisFile -eq $true) {
             # A sensitivity label with encryption is present, so set the provenance status and go on.
@@ -247,7 +252,7 @@ function Get-DriveItems {
                     # Update SharePoint metadata for the item if we have managed to complete a scan and assigned a 
                     # sensitivity label to make the DLP block work
                     $Fields = @{
-                        AIProvenance               = "Scanned"
+                        AIProvenance               = $AIProvenance
                         AIProvenanceScanDateTime   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
                         AIProvenanceScannedVersion = $MarkedFile.ETag
                     }
@@ -335,6 +340,7 @@ $AssignmentPayload.Add("SensitivityLabelId", $AILabelId)
 # Connect to the Graph with an app that can apply sensitivity labels to files
 Connect-MgGraph -noWelcome -AppId $AppId -TenantId $TenantId -CertificateThumbPrint $CertificateThumbprint
 
+Write-Host "Starting up... finding sensitivity labels"
 [array]$SensitivityLabels = Get-MgSecurityDataSecurityAndGovernanceSensitivityLabel | Sort-Object Priority
 
 $Global:SLHash = @{}
@@ -348,6 +354,7 @@ ForEach ($SL in $SensitivityLabels) {
 
 $Global:ReportData = [System.Collections.Generic.List[Object]]::new()
   
+Write-Host "Checking target sites..."
 ForEach ($Uri in $TargetSites) {
     $SiteUri = [System.Uri]::new($Uri)
     $SiteHost = $SiteUri.Host
