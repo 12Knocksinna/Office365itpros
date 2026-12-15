@@ -199,6 +199,7 @@ function Get-DriveItems {
             $AIProvenanceDateTime = Get-Date 
             $AIProvenanceVersion = $MarkedFile.ETag
             $Status = $true
+            $UpdateMetadata = $true
         } Else {
             # Download the file to check. Preserve the original file extension when creating a temporary file name
             $Extension = [System.IO.Path]::GetExtension($MarkedFile.Name)
