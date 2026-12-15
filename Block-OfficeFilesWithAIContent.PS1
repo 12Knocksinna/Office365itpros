@@ -4,7 +4,7 @@
 
 # The marker is detected by unpacking an Office file into a ZIP and examining it for the GUID that marks if Copilot
 # generated or amended text in the file. This can only be done for DOCX, PPTX, and XLSX file, and only if those files
-# or not already protected by a sensitivity label with encryption. See https://office365itpros.com/2026/12/15/office-provenance-markers/ 
+# are not already protected by a sensitivity label with encryption. See https://office365itpros.com/2026/12/15/office-provenance-markers/ 
 # for a description of how to find the AI marker in a file.
 
 # V1.0 15-Dec-2026
@@ -86,7 +86,7 @@ function Get-DriveItems {
         [Parameter()]
         $FolderId
     )
-    # Get the set of items for a folder and its children
+    # Get the set of items for a folder and its immediate children (folder traversal gets other folders)
     # have to use a Graph API request to get archive status
     $Uri = ("https://graph.microsoft.com/V1.0/drives/{0}/items/{1}/children" -f $DriveId, $FolderId)
     [array]$Data = @()
@@ -164,7 +164,6 @@ function Get-DriveItems {
             }
             $FilesToMark.Add($FileLine)
         }
-
     }
 
     ForEach ($MarkedFile in $FilesToMark) {
@@ -376,15 +375,15 @@ ForEach ($Uri in $TargetSites) {
 
 # Generate output report file
 If (Get-Module ImportExcel -ListAvailable) {
-  $ExcelGenerated = $True
-  Import-Module ImportExcel -ErrorAction SilentlyContinue
-  $ExcelOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\AI Marker Detection.xlsx"
-  Remove-Item $ExcelOutputFile -ErrorAction SilentlyContinue
-  $Report | Export-Excel -Path $ExcelOutputFile -WorksheetName "AI Provenance Marker Detection" -Title ("AI Provenance Detection {0}" -f (Get-Date -format 'dd-MMM-yyyy')) -TitleBold -TableName "AIProvenanceDetection" 
+    $ExcelGenerated = $True
+    Import-Module ImportExcel -ErrorAction SilentlyContinue
+    $ExcelOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\AI Marker Detection.xlsx"
+    Remove-Item $ExcelOutputFile -ErrorAction SilentlyContinue
+    $ReportData | Export-Excel -Path $ExcelOutputFile -WorksheetName "AI Provenance Marker Detection" -Title ("AI Provenance Detection {0}" -f (Get-Date -format 'dd-MMM-yyyy')) -TitleBold -TableName "AIProvenanceDetection" 
 } Else {
-    $CSVOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\AI Market Detection.CSV"
+    $CSVOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\AI Marker Detection.CSV"
     Remove-Item $CSVOutputFile -ErrorAction SilentlyContinue
-    $Report | Export-Csv -Path $CSVOutputFile -NoTypeInformation -Encoding Utf8 
+    $ReportData | Export-Csv -Path $CSVOutputFile -NoTypeInformation -Encoding Utf8 
 }
 
 If ($ExcelGenerated) {
