@@ -1,7 +1,14 @@
+# Block-OfficeFilesWithAIContent.PS1
+# An example script to explore how an organization might block Office files detected to have an AI provenance marker
+# blocked from going outside the organization by assigning a sensitivity label that can be detected by a DLP policy.
 
+# The marker is detected by unpacking an Office file into a ZIP and examining it for the GUID that marks if Copilot
+# generated or amended text in the file. This can only be done for DOCX, PPTX, and XLSX file, and only if those files
+# or not already protected by a sensitivity label with encryption. See https://office365itpros.com/2026/12/15/office-provenance-markers/ 
+# for a description of how to find the AI marker in a file.
 
-
-
+# V1.0 15-Dec-2026
+# GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Block-OfficeFilesWithAIContent.PS1
 
 function Get-OfficeAIProvenance {
     [CmdletBinding()]
@@ -81,7 +88,7 @@ function Get-DriveItems {
     )
     # Get the set of items for a folder and its children
     # have to use a Graph API request to get archive status
-    $Uri = ("https://graph.microsoft.com/V1.0/drives/{0}/items/{1}/children" -f $DriveId, 'root')
+    $Uri = ("https://graph.microsoft.com/V1.0/drives/{0}/items/{1}/children" -f $DriveId, $FolderId)
     [array]$Data = @()
     Do {
         $Result = Invoke-MgGraphRequest -Uri $Uri -Method Get -OutputType PsObject
@@ -147,7 +154,7 @@ function Get-DriveItems {
                 Folder                  = $File.parentreference.name
                 Author                  = $File.createdby.user.displayname
                 AuthorEmail             = $File.createdby.user.email
-                CreateDateTime          = $File.CreatedDateTime
+                CreatedDateTime         = $File.CreatedDateTime
                 LastModifiedDateTime    = $File.LastModifiedDateTime 
                 Size                    = (FormatFileSize $File.Size)
                 AIProvenance            = $AIProvenance
@@ -160,85 +167,112 @@ function Get-DriveItems {
 
     }
 
-    ForEach ($File in $FilesToMark) {
+    ForEach ($MarkedFile in $FilesToMark) {
 
-        $AIMarkerPresent = $false
+        $AIMarkerPresent = $false; $UpdateMetadata = $false
 
         # Check if the file has a sensitivity label. If it has, we can't do anything
-        $SensitivityLabelInfo = $Null; $Status = $false; $OldSensitivityLabelId = $null
+        $SensitivityLabelInfo = $Null; $Status = $false; $PresentSensitivityLabelId = $null
           
-        $Uri = ("https://graph.microsoft.com/V1.0/sites/{0}/drive/items/{1}/extractSensitivityLabels" -f $Site.Id, $File.id)
+        $Uri = ("https://graph.microsoft.com/V1.0/sites/{0}/drive/items/{1}/extractSensitivityLabels" -f $Site.Id, $MarkedFile.id)
         Try {
             [array]$SensitivityLabelInfo = Invoke-MgGraphRequest -Uri $Uri -Method POST -ErrorAction Stop
             If ($SensitivityLabelInfo) {
-                $OldSensitivityLabelId = $SensitivityLabelInfo.labels.sensitivityLabelId
+                $PresentSensitivityLabelId = $SensitivityLabelInfo.labels.sensitivityLabelId
             }
         } Catch {
-            Write-Host ("Error reading sensitivity label data from file {0}" -f $File.Name) -ForegroundColor Yellow
+            Write-Host ("Error reading sensitivity label data from file {0}" -f $MarkedFile.Name) -ForegroundColor Yellow
         } 
 
+        $SLProtectionThisFile = $SLProtection[$PresentSensitivityLabelId]
 
-        # Preserve the original file extension when creating a temporary file name
-        $Extension = [System.IO.Path]::GetExtension($File.Name)
-        $TempFile = Join-Path $env:TEMP ([System.IO.Path]::GetRandomFileName() + $Extension)
+        If ($PresentSensitivityLabelId -and $SLProtectionThisFile -eq $true) {
+            # A sensitivity label with encryption is present, so set the provenance status and go on.
+            $AIProvenance = "Protected"
+            $AIProvenanceDateTime = Get-Date 
+            $AIProvenanceVersion = $MarkedFile.ETag
+            $Status = $true
+        } Else {
+            # Download the file to check. Preserve the original file extension when creating a temporary file name
+            $Extension = [System.IO.Path]::GetExtension($MarkedFile.Name)
+            $TempFile = Join-Path $env:TEMP ([System.IO.Path]::GetRandomFileName() + $Extension)
 
-        # Avoid problems with Get-MgDriveItemContent when downloading the file from SharePoint by using
-        # the Graph API request
-        $ProgressPreference = 'SilentlyContinue'
-        # Get-MgDriveItemContent -DriveId $Drive.Id -DriveItemId $File.Id -OutFile $TempFile -ErrorAction Stop
-        $Uri = "https://graph.microsoft.com/v1.0/drives/$($Drive.Id)/items/$($File.Id)/content"
-        Try {
-            Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputFilePath $TempFile -ErrorAction Stop
-        } Catch {
-            Write-Error ("Unable to download {0} to {1} to check AI marker" -f $File.Name, $TempFile)
-            Continue
-        }
-        # Check for the AI Provenance marker
-        $Result = Get-OfficeAIProvenance -Path $TempFile
-        If ($Result.MarkerGuid -eq 'c2f089d2-d641-48cb-ae63-2130e4736fe2' ) {
-            $AIMarkerPresent = $true
-        }
-
-        If ($AIMarkerPresent) {
-                   
-            If ($OldSensitivityLabelId -ne $AILabelId) {
-                # Update the sensitivity label so that DLP block works, but only if the right sensitivity label isn't
-                # already assigned
-                Write-Host ("Assigning sensitivity label to {0}" -f $File.Name)
-                $Uri = ("https://graph.microsoft.com/v1.0/drives/{0}/items/{1}/assignSensitivityLabel" -f $DriveId, $File.Id)
-                Try {
-                    Invoke-MgGraphRequest -Method "POST" -Uri $Uri -Body $AssignmentPayload -OutputType PSObject
-                    $Status = $true # set so that we report the update
-                } Catch {
-                    $Error[0].Exception.Message
-                    Write-Host ("Failed to assign sensitivity label to file {0}" -f $File.Name ) -ForegroundColor Red
-                }
-            } Else {
-                # Sensitivity label is there, so just update the state
-                $Status = $true
+            # Avoid problems with Get-MgDriveItemContent when downloading the file from SharePoint by using
+            # the Graph API request
+            $ProgressPreference = 'SilentlyContinue'
+            # Get-MgDriveItemContent -DriveId $Drive.Id -DriveItemId $File.Id -OutFile $TempFile -ErrorAction Stop
+            $Uri = "https://graph.microsoft.com/v1.0/drives/$($Drive.Id)/items/$($MarkedFile.Id)/content"
+            Try {
+                Write-Host ("Downloading file to check marker {0}" -f $MarkedFile.Name)
+                Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputFilePath $TempFile -ErrorAction Stop
+            } Catch {
+                Write-Error ("Unable to download {0} to {1} to check AI marker" -f $MarkedFile.Name, $TempFile)
+                Continue
             }
-
+            # Check for the AI Provenance marker
+            $Result = Get-OfficeAIProvenance -Path $TempFile
+            If ($Result.MarkerGuid -eq 'c2f089d2-d641-48cb-ae63-2130e4736fe2' ) {
+                $AIMarkerPresent = $true
+                Write-Host ("AI Provenance Marker found for file {0}" -f $MarkedFile.Name)
+            }
             Remove-Item -Path $Tempfile -ErrorAction SilentlyContinue
 
-            If ($Status -eq $true) {
-                $AIProvenance = "Detected"
-                $AIProvenanceDateTime = Get-Date 
-                $AIProvenanceVersion = $File.ETag
-
-                $ReportLine = [PSCustomObject]@{
-                    FileName                = $File.Name
-                    Folder                  = $File.Folder
-                    Size                    = $File.Size
-                    Created                 = $File.CreatedDateTime
-                    Author                  = $File.Author
-                    AuthorEmail             = $File.AuthorEmail
-                    LastModified            = $File.LastModifiedDateTime
-                    'Old sensitivity label' = $OldSensitivityLabelId
-                    'Sensitivity label'     = $AssignedSensitivityLabelName
+            If ($AIMarkerPresent) {        
+                # Update the sensitivity label so that DLP block works
+                Write-Host ("Assigning sensitivity label to {0}" -f $MarkedFile.Name)
+                $Uri = ("https://graph.microsoft.com/v1.0/drives/{0}/items/{1}/assignSensitivityLabel" -f $DriveId, $MarkedFile.Id)
+                Try {
+                    Invoke-MgGraphRequest -Method "POST" -Uri $Uri -Body $AssignmentPayload -OutputType PSObject -ErrorAction Stop
+                    $Status = $true # set so that we report the update
+                    $AIProvenance = "Detected"
+                    $AIProvenanceDateTime = Get-Date 
+                    $AIProvenanceVersion = $MarkedFile.ETag
+                    $PresentSensitivityLabelId = $AILabelId
+                    $UpdateMetadata = $true
+                } Catch {
+                    $Error[0].Exception.Message
+                    Write-Host ("Failed to assign sensitivity label to file {0}" -f $MarkedFile.Name ) -ForegroundColor Red
                 }
-                $ReportData.Add($ReportLine)
+                Try {
+                    # Get the item properties
+                    $Item = Get-MgDriveItemListItem -DriveId $DriveId -DriveItemId $MarkedFile.Id -ErrorAction Stop
+                } Catch {
+                    (Write-Error "Can't fetch item details for file {0}" -f $MarkedFile.Name)
+                    Continue
+                }
+                
+                If ($UpdateMetadata) {
+                    # Update SharePoint metadata for the item if we have managed to complete a scan and assigned a 
+                    # sensitivity label to make the DLP block work
+                    $Fields = @{
+                        AIProvenance               = "Scanned"
+                        AIProvenanceScanDateTime   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                        AIProvenanceScannedVersion = $MarkedFile.ETag
+                    }
+                    Write-Host "Updating SharePoint metadata..."
+                    Try {
+                        Update-MgDriveItemListItemField -DriveId $DriveId -DriveItemId $MarkedFile.Id -BodyParameter $Fields -ErrorAction Stop
+                    } Catch {
+                        Write-Error ("Failed to update SharePoint metadata for file {0}" -f $MarkedFile.Name)
+                    }
+                }
             }
-    }
+        }
+    
+        If ($Status -eq $true) { 
+            $ReportLine = [PSCustomObject]@{
+                FileName                        = $MarkedFile.Name
+                Folder                          = $MarkedFile.Folder
+                Size                            = $MarkedFile.Size
+                Created                         = $MarkedFile.CreatedDateTime
+                Author                          = $MarkedFile.Author
+                AuthorEmail                     = $MarkedFile.AuthorEmail
+                LastModified                    = $MarkedFile.LastModifiedDateTime
+                'Current sensitivity label Id'  = $SLHash[$PresentSensitivityLabelId]
+                AIProvenance                    = $AIProvenance
+            }
+            $ReportData.Add($ReportLine)
+        }
 }
 
     # Process the folders
@@ -299,6 +333,19 @@ $AssignmentPayload.Add("SensitivityLabelId", $AILabelId)
 # Connect to the Graph with an app that can apply sensitivity labels to files
 Connect-MgGraph -noWelcome -AppId $AppId -TenantId $TenantId -CertificateThumbPrint $CertificateThumbprint
 
+[array]$SensitivityLabels = Get-MgSecurityDataSecurityAndGovernanceSensitivityLabel | Sort-Object Priority
+
+$Global:SLHash = @{}
+ForEach ($SL in $SensitivityLabels) {
+    $SLHash.Add($SL.Id, $SL.Name)
+}
+$Global:SLProtection = @{}
+ForEach ($SL in $SensitivityLabels) {
+    $SLProtection.Add($SL.Id, $SL.HasProtection)
+}
+
+$Global:ReportData = [System.Collections.Generic.List[Object]]::new()
+  
 ForEach ($Uri in $TargetSites) {
     $SiteUri = [System.Uri]::new($Uri)
     $SiteHost = $SiteUri.Host
@@ -321,13 +368,29 @@ ForEach ($Uri in $TargetSites) {
         Write-Error ("Can't find the default document library for {0}" -f $Site.displayName)
         Break
     }
-    # Check the Office documents in the drive
-    $Global:ReportData = [System.Collections.Generic.List[Object]]::new()
-    $CSVOutputFile =  ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + ("\Files {0}-{1} library.csv" -f $Site.displayName, $DriveName)
+   
     # Get the items in the root, including child folders
     Write-Host "Fetching file information..."
     Get-DriveItems -Drive $Drive.Id -FolderId "root"
+}
 
+# Generate output report file
+If (Get-Module ImportExcel -ListAvailable) {
+  $ExcelGenerated = $True
+  Import-Module ImportExcel -ErrorAction SilentlyContinue
+  $ExcelOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\AI Marker Detection.xlsx"
+  Remove-Item $ExcelOutputFile -ErrorAction SilentlyContinue
+  $Report | Export-Excel -Path $ExcelOutputFile -WorksheetName "AI Provenance Marker Detection" -Title ("AI Provenance Detection {0}" -f (Get-Date -format 'dd-MMM-yyyy')) -TitleBold -TableName "AIProvenanceDetection" 
+} Else {
+    $CSVOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\AI Market Detection.CSV"
+    Remove-Item $CSVOutputFile -ErrorAction SilentlyContinue
+    $Report | Export-Csv -Path $CSVOutputFile -NoTypeInformation -Encoding Utf8 
+}
+
+If ($ExcelGenerated) {
+    Write-Host ("An Excel worksheet containing the AI Provenance Detection Report is available in {0}" -f $ExcelOutputFile)
+} Else {
+    Write-Host ("A CSV file containing the AI Provenance Detection Report is available in {0}" -f $CSVOutputFile)
 }
 
 # An example script used to illustrate a concept. More information about the topic can be found in the Microsoft 365 for IT Pros eBook https://gum.co/O365IT/
