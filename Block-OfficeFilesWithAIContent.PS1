@@ -129,7 +129,7 @@ function Get-DriveItems {
                 # File was never scanned, so scan for the AI Provenance marker
                 $FileToMark = $true
             }
-            "Not Detected" {
+            "Not Scanned" {
                 # Likely a newly uploaded file
                 $FileToMark = $True
             }
