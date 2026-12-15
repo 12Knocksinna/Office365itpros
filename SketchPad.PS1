@@ -2076,6 +2076,8 @@ ForEach ($DateRange in $DateRanges) {
 
 
 
+
+
 # Define batch size (maxiumum 20)
 $BatchSize = 20
 # Define output list (concurrent bag to store user details)
@@ -2597,3 +2599,87 @@ function Send-OAuthSmtpMessage {
     }
 }
 
+
+$TenantId = (Get-MgOrganization).Id
+[array]$Members = Get-MgTenantRelationshipMultiTenantOrganizationTenant
+$ThisTenant = @($Members | Where-Object { $_.TenantId -eq $TenantId })
+If ($ThisTenant.Count -ne 1) {
+    Write-Error ("Expected one MTO entry for tenant {0}, but found {1}." -f $TenantId, $ThisTenant.Count)
+    return
+}
+$ThisTenant = $ThisTenant[0]
+$ThisTenantRole = $ThisTenant.Role
+
+If ($ThisTenantRole -eq 'owner') {
+    Write-Host "This tenant is the MTO owner. The script will remove the member tenants and then the owner tenant."
+} ElseIf ($ThisTenantRole -eq 'member') {
+    Write-Host "This tenant is a member of the MTO. Only this tenant will be removed from the MTO."
+} Else {
+    Write-Error ("Unexpected MTO role '{0}' for tenant {1}; no tenants will be removed." -f $ThisTenantRole, $TenantId)
+    return
+}
+
+$Proceed = Read-Host "Do you want to proceed? (Y/N)"
+If ($Proceed -notmatch '^(?i:y|yes)$') {
+    Write-Host "Operation cancelled."
+    return
+}
+
+$MemberTenantProblem = $false
+Write-Host "Proceeding to remove tenants from the MTO"
+If ($ThisTenantRole -eq "owner") {
+    [array]$MemberTenants = $Members | Where-Object { $_.Role -eq 'member' }
+    If ($MemberTenants.count -eq 0) {
+        Write-Host "No member tenants found - continuing to remove MTO owner tenant"
+    } Else {
+        Write-Host ("Removing {0} member tenants" -f $MemberTenants.count)
+        ForEach ($Tenant in $MemberTenants) {
+            Write-Host ("Removing tenant {0}" -f $Tenant.displayName)
+            Try {
+                Remove-MgTenantRelationshipMultiTenantOrganizationTenant -MultiTenantOrganizationMemberId $Tenant.TenantId -ErrorAction Stop
+            } Catch {
+                Write-Warning ("Error removing member tenant {0}: {1}" -f $Tenant.DisplayName, $_.Exception.Message)
+                Write-Output "Checking MTO Configuration..."
+                Start-Sleep -Seconds 5
+                # Check whether the tenant remains in the MTO
+                Try {
+                    [array]$CurrentMembers = Get-MgTenantRelationshipMultiTenantOrganizationTenant -ErrorAction Stop
+                } Catch {
+                    Write-Error "Unable to check current MTO membership"
+                    Break
+                }
+                $StillPresent = $CurrentMembers | Where-Object {$_.TenantId -eq $Tenant.TenantId}
+                If ($StillPresent) {
+                    $MemberTenantProblem = $true
+                    Write-Warning ("Tenant {0} remains in the MTO." -f $Tenant.DisplayName)
+                    Break
+                } Else {
+                    Write-Host ("Tenant {0} is no longer in the MTO despite the reported error." -f $Tenant.DisplayName)
+                }
+            }
+        }
+    }
+    
+    If (-not $MemberTenantProblem) {
+        # Check do any remaining tenant members exist in the MTO
+        [array]$RemainingMembers = Get-MgTenantRelationshipMultiTenantOrganizationTenant -ErrorAction Stop | Where-Object { $_.Role -eq 'member' }
+
+        If ($RemainingMembers.Count -eq 0) {
+            Write-Host ("Removing the owner tenant {0}" -f $ThisTenant.DisplayName)
+            Try {
+                Remove-MgTenantRelationshipMultiTenantOrganizationTenant -MultiTenantOrganizationMemberId $ThisTenant.TenantId -ErrorAction Stop
+            } Catch {
+                Write-Error ("Error removing the owner tenant {0} from the MTO: {1}" -f $ThisTenant.DisplayName, $_.Exception.Message)
+            }
+        } Else {
+            Write-Warning ("Cannot remove the owner tenant. {0} member tenants remain." -f $RemainingMembers.Count)
+        }
+    }
+} Else {
+    Write-Host ("Removing this member tenant {0}" -f $ThisTenant.displayName)
+    Try {
+        Remove-MgTenantRelationshipMultiTenantOrganizationTenant -MultiTenantOrganizationMemberId $ThisTenant.TenantId -ErrorAction Stop
+    } Catch {
+        Write-Error ("Error removing member tenant {0} from the MTO: {1}" -f $ThisTenant.displayName, $_.Exception.Message)
+    }
+}

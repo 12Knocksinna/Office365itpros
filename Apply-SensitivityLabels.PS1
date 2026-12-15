@@ -37,7 +37,7 @@ function Get-DriveItems {
         If ($FileType -in $ValidFileTypes) { 
             $Uri = ("https://graph.microsoft.com/V1.0/sites/{0}/drive/items/{1}/extractSensitivityLabels" -f $Site.Id, $File.id)
             Try {
-                [array]$SensitivityLabelInfo = Invoke-MgGraphRequest -Uri $Uri -Method POST 
+                [array]$SensitivityLabelInfo = Invoke-MgGraphRequest -Uri $Uri -Method POST -ErrorAction Stop
                 } Catch {
                     Write-Host ("Error reading sensitivity label data from file {0}" -f $File.Name) -ForegroundColor Yellow
                     # PDFs often return errors when reading sensitivity label info, so I ignore them and only accept the error for Office documents
@@ -50,7 +50,7 @@ function Get-DriveItems {
             Write-Host ("Assigning sensitivity label to {0}" -f $File.Name)
             $Uri = ("https://graph.microsoft.com/v1.0/drives/{0}/items/{1}/assignSensitivityLabel" -f $DriveId, $File.Id)
             Try {
-                Invoke-MgGraphRequest -Method "POST" -Uri $Uri -Body $AssignmentPayload -OutputType PSObject
+                Invoke-MgGraphRequest -Method "POST" -Uri $Uri -Body $AssignmentPayload -OutputType PSObject -ErrorAction Stop
                 $Status = $true # set so that we report the update
             } Catch {
                 $Error[0].Exception.Message
