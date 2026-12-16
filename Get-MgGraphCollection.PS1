@@ -13,7 +13,11 @@ function Get-MgGraphCollection {
     # with Invoke-RestMethod.
 
     # V1.0 16-Dec-2026
-    # GitHub link: 
+    # GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Get-MgGraphCollection.PS1
+
+    # Usage
+    # $Uri = "https://graph.microsoft.com/V1.0/groups?&`$select=id, DisplayName&`$top=200"
+    # [array]$Data = Get-MgGraphCollection -Uri $Uri
 
     $Headers = @{"consistencylevel" = "eventual"}
     $Data = [System.Collections.Generic.List[Object]]::new()
@@ -102,3 +106,10 @@ function Get-MgGraphCollection {
 
     return $Data.ToArray()
 }
+
+# An example script used to illustrate a concept. More information about the topic can be found in the Microsoft 365 for IT Pros eBook https://gum.co/O365IT/
+# and/or a relevant article on https://office365itpros.com. See our post about the Microsoft 365 for IT Pros repository 
+# https://office365itpros.com/office-365-github-repository/ for information about the scripts we write.
+
+# Do not use our scripts in production until you are satisfied that the code meets the needs of your organization. Never run any code downloaded from the Internet without
+# first validating the code in a non-production environment.
