@@ -346,8 +346,8 @@ $AssignmentPayload.Add("SensitivityLabelId", $AILabelId)
 # Threshold for number of days requiring a scan
 [int]$Global:DateThresholdForCheck = 30
 
-# Array of sites to check
-[array]$TargetSites = "https://redmondassociates.sharepoint.com/sites/FileUploads/"
+# Array of sites to check. You will have to define the target sites for your tenant in this array.
+[array]$TargetSites = "https://office365itpros.sharepoint.com/sites/FileUploads/"
 
 # Connect to the Graph with an app that can apply sensitivity labels to files
 Connect-MgGraph -noWelcome -AppId $AppId -TenantId $TenantId -CertificateThumbPrint $CertificateThumbprint
