@@ -10,6 +10,11 @@
 # V1.0 15-Dec-2026
 # GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Block-OfficeFilesWithAIContent.PS1
 
+# Application Permissions used: 
+#        Sites.ReadWrite.All - Needed to update list items (fields) to track provenance marker
+#        Files.ReadWrite.All
+#        SensitivityLabel.Read
+
 function Get-OfficeAIProvenance {
     [CmdletBinding()]
     param (
@@ -91,7 +96,12 @@ function Get-DriveItems {
     $Uri = ("https://graph.microsoft.com/V1.0/drives/{0}/items/{1}/children" -f $DriveId, $FolderId)
     [array]$Data = @()
     Do {
-        $Result = Invoke-MgGraphRequest -Uri $Uri -Method Get -OutputType PSObject
+        Try {
+            $Result = Invoke-MgGraphRequest -Uri $Uri -Method Get -OutputType PSObject -ErrorAction Stop
+        } Catch {
+            Write-Host "Can't read files from the folder - exiting"
+            Break
+        }
         $Data += $Result.Value
         $Uri = $Result.'@odata.nextLink'
     } While ($Uri)
@@ -109,7 +119,7 @@ function Get-DriveItems {
     # Create a list of files that need to be checked for the AI Provenance marker
     $FilesToMark = [System.Collections.Generic.List[Object]]::new()
     # Process the files to check if it has an AI provenance marker
-    Write-Host "Checking files for current status..."
+    Write-Host "Checking files to check their AI provenance status..."
     ForEach ($File in $Files) { 
         $DaysSinceLastScan = [double]::PositiveInfinity
         # Check the value of the AIProvenance columns
@@ -222,10 +232,15 @@ function Get-DriveItems {
             If ($Result.MarkerGuid -eq 'c2f089d2-d641-48cb-ae63-2130e4736fe2' ) {
                 $AIMarkerPresent = $true
                 Write-Host ("AI Provenance Marker found for file {0}" -f $MarkedFile.Name)
+            } Else {
+                $AIProvenance = "Not Detected"
+                $AIProvenanceDateTime = Get-Date
+                $AIProvenanceVersion = $MarkedFile.ETag
+                $UpdateMetadata = $true
             }
             Remove-Item -Path $Tempfile -ErrorAction SilentlyContinue
 
-            If ($AIMarkerPresent) {        
+            If ($AIMarkerPresent) {
                 # Update the sensitivity label so that DLP block works
                 Write-Host ("Assigning sensitivity label to {0}" -f $MarkedFile.Name)
                 $Uri = ("https://graph.microsoft.com/v1.0/drives/{0}/items/{1}/assignSensitivityLabel" -f $DriveId, $MarkedFile.Id)
@@ -241,29 +256,21 @@ function Get-DriveItems {
                     $Error[0].Exception.Message
                     Write-Host ("Failed to assign sensitivity label to file {0}" -f $MarkedFile.Name ) -ForegroundColor Red
                 }
-                Try {
-                    # Get the item properties
-                    $Item = Get-MgDriveItemListItem -DriveId $DriveId -DriveItemId $MarkedFile.Id -ErrorAction Stop
-                } Catch {
-                    (Write-Error "Can't fetch item details for file {0}" -f $MarkedFile.Name)
-                    Continue
-                }
-                
-                If ($UpdateMetadata) {
-                    # Update SharePoint metadata for the item if we have managed to complete a scan and assigned a 
-                    # sensitivity label to make the DLP block work
-                    $Fields = @{
-                        AIProvenance               = $AIProvenance
-                        AIProvenanceScanDateTime   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-                        AIProvenanceScannedVersion = $MarkedFile.ETag
-                    }
-                    Write-Host "Updating SharePoint metadata..."
-                    Try {
-                        Update-MgDriveItemListItemField -DriveId $DriveId -DriveItemId $MarkedFile.Id -BodyParameter $Fields -ErrorAction Stop
-                    } Catch {
-                        Write-Error ("Failed to update SharePoint metadata for file {0}" -f $MarkedFile.Name)
-                    }
-                }
+            }
+        }
+
+        If ($UpdateMetadata) {
+            # Save the result of a completed marker scan or an encrypted-label check.
+            $Fields = @{
+                AIProvenance               = $AIProvenance
+                AIProvenanceScanDateTime   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                AIProvenanceScannedVersion = $MarkedFile.ETag
+            }
+            Write-Host "Updating SharePoint metadata..."
+            Try {
+                Update-MgDriveItemListItemField -DriveId $DriveId -DriveItemId $MarkedFile.Id -BodyParameter $Fields -ErrorAction Stop | Out-Null
+            } Catch {
+                Write-Error ("Failed to update SharePoint metadata for file {0}" -f $MarkedFile.Name)
             }
         }
     
@@ -359,7 +366,7 @@ ForEach ($SL in $SensitivityLabels) {
 
 $Global:ReportData = [System.Collections.Generic.List[Object]]::new()
   
-Write-Host "Checking target sites..."
+Write-Host "Checking files in target sites for AI provenance markers..."
 ForEach ($Uri in $TargetSites) {
     $SiteUri = [System.Uri]::new($Uri)
     $SiteHost = $SiteUri.Host
