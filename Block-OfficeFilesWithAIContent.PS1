@@ -316,9 +316,13 @@ function FormatFileSize {
 } 
 
 # Script variables
+# ----------------
+# App used to run the script. Make sure to update these variables to reflect the details of the Entra ID app registrayion
+# used to run the script.
 $AppId = '282eb7dc-9c47-4f13-9620-d8471178b8ad'
-$TenantId = 'b662313f-14fc-43a2-9a7a-d2e27f4f3478'
+$TenantId = 'a662313f-14fc-43a2-9a7a-d2e27f4f3478'
 $CertificateThumbprint = '32C9529B1FFD08BCD483A5D98807E47A472C5318'
+
 # The immutable identifier of the sensitivity label to apply to files where the AI Provenance Marker is found
 $Global:AILabelId = '5e465bba-39d1-421d-a33a-9a8019b4334f'
 $Global:AILabelDisplayName = 'File with AI content set'
