@@ -91,7 +91,7 @@ function Get-DriveItems {
     $Uri = ("https://graph.microsoft.com/V1.0/drives/{0}/items/{1}/children" -f $DriveId, $FolderId)
     [array]$Data = @()
     Do {
-        $Result = Invoke-MgGraphRequest -Uri $Uri -Method Get -OutputType PsObject
+        $Result = Invoke-MgGraphRequest -Uri $Uri -Method Get -OutputType PSObject
         $Data += $Result.Value
         $Uri = $Result.'@odata.nextLink'
     } While ($Uri)
