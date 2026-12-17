@@ -61,11 +61,7 @@ Function Get-ArticleMeta {
         [string]$Name
     )
 
-    $Match = [regex]::Match(
-        $Html,
-        '<meta\s+(?:property|name)="' + [regex]::Escape($Name) + '"\s+content="([^"]*)"',
-        [Text.RegularExpressions.RegexOptions]::IgnoreCase
-    )
+    $Match = [regex]::Match($Html,'<meta\s+(?:property|name)="' + [regex]::Escape($Name) + '"\s+content="([^"]*)"',[Text.RegularExpressions.RegexOptions]::IgnoreCase )
     If ($Match.Success) {
         Return [System.Net.WebUtility]::HtmlDecode($Match.Groups[1].Value)
     }
@@ -122,7 +118,6 @@ function Protect-SmtpData {
     )
 
     # Make sure that lines sent to SMTP are terminated with CRLF, as required by the SMTP protocol. Normalize line endings to CRLF.
-
     # Normalize line endings to the CRLF sequence required by SMTP.
     $NormalizedText = $Text -replace "`r`n", "`n"
     $NormalizedText = $NormalizedText -replace "`r", "`n"
@@ -168,11 +163,9 @@ function Read-SmtpResponse {
     If ($Separator -eq "-") {
         do {
             $Line = $Reader.ReadLine()
-
             If ($null -eq $Line) {
                 throw "The SMTP server closed a multiline response unexpectedly."
             }
-
             $ResponseLines.Add($Line)
         }
         until ($Line -match "^$ResponseCode ")
@@ -193,7 +186,6 @@ function ConvertTo-Base64Url {
     )
 
     # Convert the input bytes to standard Base64 encoding.
-
     $Base64 = [Convert]::ToBase64String($InputBytes)
 
     # Convert standard Base64 to Base64url encoding.
@@ -395,20 +387,9 @@ function Send-OAuthSmtpMessage {
         $TcpClient.Connect($Server, $Port)
         $NetworkStream = $TcpClient.GetStream()
 
-        $Reader = New-Object System.IO.StreamReader(
-            $NetworkStream,
-            [System.Text.Encoding]::ASCII,
-            $false,
-            1024,
-            $true
-        )
+        $Reader = New-Object System.IO.StreamReader($NetworkStream,[System.Text.Encoding]::ASCII,$false,1024,$true )
 
-        $Writer = New-Object System.IO.StreamWriter(
-            $NetworkStream,
-            [System.Text.Encoding]::ASCII,
-            1024,
-            $true
-        )
+        $Writer = New-Object System.IO.StreamWriter($NetworkStream,[System.Text.Encoding]::ASCII,1024,$true)
 
         $Writer.NewLine = "`r`n"
         $Writer.AutoFlush = $true
@@ -484,9 +465,7 @@ function Send-OAuthSmtpMessage {
         $ControlA = [char]1
 
         $OAuthString = ("user=$FromAddress" + $ControlA + "auth=Bearer $AccessToken" + $ControlA + $ControlA )
-
         $OAuthBytes = [System.Text.Encoding]::UTF8.GetBytes($OAuthString)
-
         $OAuthBase64 = [System.Convert]::ToBase64String($OAuthBytes)
 
         $null = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "AUTH XOAUTH2 $OAuthBase64" -ExpectedCode 235 -Sensitive
@@ -550,9 +529,7 @@ function Send-OAuthSmtpMessage {
         #
 
         $null = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "MAIL FROM:<$FromAddress>" -ExpectedCode 250
-
         $null = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "RCPT TO:<$ToAddress>" -ExpectedCode @(250, 251)
-
         $null = Send-SmtpCommand -Writer $Writer -Reader $Reader -Command "DATA" -ExpectedCode 354
 
         Write-Verbose "C: <MIME message content>"
