@@ -2,14 +2,55 @@
 # Fetch Service Messages from the Microsoft Graph
 # https://github.com/12Knocksinna/Office365itpros/blob/master/FetchServiceMessagesGraph.ps1
 # Updated 5-Feb-2024 to use the Microsoft Graph PowerShell cmdlets based on the service communications API
+# V1.2 17-Dec-2026 - General refresh
+
+Function Get-SafePercentage {
+   Param(
+      [double]$Numerator,
+      [double]$Denominator
+   )
+
+   If ($Denominator -eq 0) {
+      Return "0%"
+   }
+
+   Return ($Numerator/$Denominator).ToString('P')
+}
+
+Function Convert-HtmlToText {
+   Param([AllowNull()][string]$Html)
+
+   If ([string]::IsNullOrWhiteSpace($Html)) {
+      Return ""
+   }
+
+   $Text = [regex]::Replace($Html, '(?is)<!--.*?-->', "")
+   $Text = [regex]::Replace($Text, '(?is)<(script|style|noscript|head)\b[^>]*>.*?</\1>', "")
+   $Text = [regex]::Replace($Text, '(?is)</(address|article|aside|blockquote|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|li|main|nav|ol|p|section|table|tr|ul)>', "`n")
+   $Text = [regex]::Replace($Text, '(?is)<(br|hr)\b[^>]*/?>', "`n")
+   $Text = [regex]::Replace($Text, '(?is)<[^>]+>', "")
+   $Text = [System.Net.WebUtility]::HtmlDecode($Text)
+   $Text = $Text.Replace([char]0x00A0, ' ')
+   $Text = [regex]::Replace($Text, "`r\n|\r", "`n")
+   $Text = [regex]::Replace($Text, "[\t ]+", " ")
+   $Text = [regex]::Replace($Text, " *\n *", "`n")
+   $Text = [regex]::Replace($Text, "\n{3,}", "`n`n")
+
+   Return $Text.Trim()
+}
 
 Connect-MgGraph -NoWelcome -Scopes ServiceMessage.Read.All
 
-$CSVOutputFile = "c:\temp\MessageCenterPosts.csv"
+$CSVOutputFile = ("{0}\MessageCenterPosts.csv" -f $Pwd)
 
 # Fetch information from Graph
 Write-Host "Fetching Microsoft 365 Message Center Notifications..."
 [array]$MCPosts = Get-MgServiceAnnouncementMessage -Sort 'LastmodifiedDateTime desc' -All 
+
+If ($MCPosts.Count -eq 0) {
+   Write-Host "No Microsoft 365 Message Center posts were returned."
+   Break
+}
 
 # And Report what we find
 Write-Host "Generating a report..."
@@ -19,9 +60,9 @@ ForEach ($M in $MCPosts) {
    [array]$Services = $M.Services
 
    If ([string]::IsNullOrEmpty($M.ActionRequiredByDateTime)) { # No action required date
-       $ActionRequiredDate = $null 
+      $ActionRequiredDateDisplay = $null
    }  Else {
-      $ActionRequiredDate = Get-Date($M.ActionRequiredByDateTime) -format "dd-MMM-yyyy" 
+      $ActionRequiredDateDisplay = Get-Date($M.ActionRequiredByDateTime) -format "dd-MMM-yyyy"
    }
    # Get age of update
    $Age = New-TimeSpan($M.LastModifiedDateTime)
@@ -29,9 +70,8 @@ ForEach ($M in $MCPosts) {
    # Trim the message text
 
    $Body = $M | Select-Object -ExpandProperty Body
-   $HTML = New-Object -Com "HTMLFile"
-   $HTML.write([ref]$body.content)
-   $MCPostText = $HTML.body.innerText
+   $HtmlContent = [string]$Body.Content
+   $MCPostText = Convert-HtmlToText -Html $HtmlContent
    
    $ReportLine  = [PSCustomObject] @{          
       MessageId            = $M.Id
@@ -41,7 +81,8 @@ ForEach ($M in $MCPosts) {
       'Start Time'         = Get-Date($M.StartDateTime) -format "dd-MMM-yyyy HH:mm"
       'End Time'           = Get-Date($M.EndDateTime) -format "dd-MMM-yyyy HH:mm"
       'Last Update'        = Get-Date($M.LastModifiedDateTime) -format "dd-MMM-yyyy HH:mm"
-      'Action Required by' = $ActionRequiredDate
+      'Action Required by' = $ActionRequiredDateDisplay
+      'Last Update Date'   = Get-Date($M.LastModifiedDateTime)
       MessageText           = $MCPostText
       Age                   = ("{0} days {1} hours" -f $Age.Days.ToString(), $Age.Hours.ToString())
       IsRead                = $M.ViewPoint.IsRead
@@ -51,56 +92,35 @@ ForEach ($M in $MCPosts) {
    }
    $Report.Add($ReportLine) } 
 
-$Report | Sort-Object {$_.'Last Update' -as [DateTime]} -Descending | `
+$Report | Sort-Object 'Last Update Date' -Descending | `
    Select-Object MessageId, Title, Category, 'Last Update', 'Action Required By', Age | Out-GridView
-$Report | Export-CSV -NoTypeInformation $CSVOutputFile
+$Report | Select-Object * -ExcludeProperty 'Last Update Date' | Export-CSV -NoTypeInformation $CSVOutputFile
 
 Clear-Host
 # Figure out how many MC posts are for each workload
 [int]$TeamsMC = 0; [int]$ExchangeMC = 0; [int]$SharePointMC = 0; [int]$OtherMC = 0
-[int]$StreamMC = 0; [int]$PlannerDelays = 0; [int]$IntuneMC = 0; [int]$OneDriveMC = 0; [int]$WebAppsMC = 0
+[int]$StreamMC = 0; [int]$PlannerMC = 0; [int]$IntuneMC = 0; [int]$OneDriveMC = 0; [int]$WebAppsMC = 0
 [int]$VivaMC = 0; [int]$M365AppsMC = 0; [int]$M365SuiteMC = 0; [int]$DefenderMC = 0
 ForEach ($R in $Report) {
-   Switch -wildcard ($R.Workloads) {
-      "*Teams*" {
-         $TeamsMC++
+   $MatchedWorkload = $false
+   ForEach ($Workload in ($R.Workloads -split "," | ForEach-Object { $_.Trim() })) {
+      Switch -Wildcard ($Workload) {
+         "*Teams*" { $TeamsMC++; $MatchedWorkload = $true }
+         "*Exchange*" { $ExchangeMC++; $MatchedWorkload = $true }
+         "*SharePoint*" { $SharePointMC++; $MatchedWorkload = $true }
+         "*Viva*" { $VivaMC++; $MatchedWorkload = $true }
+         "*Microsoft 365 apps*" { $M365AppsMC++; $MatchedWorkload = $true }
+         "*Stream*" { $StreamMC++; $MatchedWorkload = $true }
+         "*Defender*" { $DefenderMC++; $MatchedWorkload = $true }
+         "*Planner*" { $PlannerMC++; $MatchedWorkload = $true }
+         "*OneDrive*" { $OneDriveMC++; $MatchedWorkload = $true }
+         "*Microsoft 365 suite*" { $M365SuiteMC++; $MatchedWorkload = $true }
+         "*Intune*" { $IntuneMC++; $MatchedWorkload = $true }
+         "*web*" { $WebAppsMC++; $MatchedWorkload = $true }
       }
-      "Exchange*" {
-         $ExchangeMC++
-      }
-      "SharePoint*" {
-         $SharePointMC++
-      }
-      "*Viva*" {
-         $VivaMC++
-      }
-      "Microsoft 365 apps" {
-         $M365AppsMC++
-      }
-      "*Stream*" {
-         $StreamMC++
-      }
-      "*Defender*" {
-         $DefenderMC++
-      }
-      "*Planner*" {
-         $PlannerMC++
-      }
-      "*OneDrive*" {
-         $OneDriveMC++
-      }
-      "Microsoft 365 suite" {
-         $M365SuiteMC++
-      }
-      "*Intune*" {
-         $IntuneMC++
-      }
-      "*web*" {
-         $WebAppsMC++
-      }
-      Default {
-         $OtherMC++
-      }
+   }
+   If (-not $MatchedWorkload) {
+      $OtherMC++
    }
 }
 
@@ -110,64 +130,42 @@ $DelayedPosts = $Report | Where-Object {$_.Title -like "*(Updated)*"}
 [int]$StreamDelays = 0; [int]$PlannerDelays = 0; [int]$IntuneDelays = 0; [int]$OneDriveDelays = 0; [int]$WebAppsDelays = 0
 [int]$VivaDelays = 0; [int]$M365AppsDelays = 0; [int]$M365SuiteDelays = 0; [int]$DefenderDelays = 0
 ForEach ($Delay in $DelayedPosts) {
-   Switch -wildcard ($Delay.Workloads) {
-      "*Teams*" {
-         $TeamsDelays++
+   $MatchedWorkload = $false
+   ForEach ($Workload in ($Delay.Workloads -split "," | ForEach-Object { $_.Trim() })) {
+      Switch -Wildcard ($Workload) {
+         "*Teams*" { $TeamsDelays++; $MatchedWorkload = $true }
+         "*Exchange*" { $ExchangeDelays++; $MatchedWorkload = $true }
+         "*SharePoint*" { $SharePointDelays++; $MatchedWorkload = $true }
+         "*Viva*" { $VivaDelays++; $MatchedWorkload = $true }
+         "*Microsoft 365 apps*" { $M365AppsDelays++; $MatchedWorkload = $true }
+         "*Stream*" { $StreamDelays++; $MatchedWorkload = $true }
+         "*Defender*" { $DefenderDelays++; $MatchedWorkload = $true }
+         "*Planner*" { $PlannerDelays++; $MatchedWorkload = $true }
+         "*OneDrive*" { $OneDriveDelays++; $MatchedWorkload = $true }
+         "*Microsoft 365 suite*" { $M365SuiteDelays++; $MatchedWorkload = $true }
+         "*Intune*" { $IntuneDelays++; $MatchedWorkload = $true }
+         "*web*" { $WebAppsDelays++; $MatchedWorkload = $true }
       }
-      "Exchange*" {
-         $ExchangeDelays++
-      }
-      "SharePoint*" {
-         $SharePointDelays++
-      }
-      "*Viva*" {
-         $VivaDelays++
-      }
-      "Microsoft 365 apps" {
-         $M365AppsDelays++
-      }
-      "*Stream*" {
-         $StreamDelays++
-      }
-      "*Defender*" {
-         $DefenderDelays++
-      }
-      "*Planner*" {
-         $PlannerDelays++
-      }
-      "*OneDrive*" {
-         $OneDriveDelays++
-      }
-      "Microsoft 365 suite" {
-         $M365SuiteDelays++
-      }
-      "*Intune*" {
-         $IntuneDelays++
-      }
-      "*web*" {
-         $WebAppsDelays++
-      }
-
-      Default {
-         $OtherDelays++
-      }
+   }
+   If (-not $MatchedWorkload) {
+      $OtherDelays++
    }
 }
 
-$PercentDelayed = ($DelayedPosts.count/$Report.count).toString('P')
-$PercentExchange = ($ExchangeDelays/$ExchangeMC).toString('P')
-$PercentIntune = ($IntuneDelays/$IntuneMC).toString('P')
-$PercentM365Apps = ($M365AppsDelays/$M365AppsMC).toString('P')
-$PercentM365Suite = ($M365SuiteDelays/$M365SuiteMC).toString('P')
-$PercentWebApps = ($WebAppsDelays/$WebAppsMC).toString('P')
-$PercentDefender = ($DefenderDelays/$DefenderMC).toString('P')
-$PercentOneDrive = ($OneDriveDelays/$OneDriveMC).toString('P')
-$PercentPlanner = ($PlannerDelays/$PlannerMC).toString('P')
-$PercentSharePoint = ($SharePointDelays/$SharePointMC).toString('P')
-$PercentStream = ($StreamDelays/$StreamMC).toString('P')
-$PercentTeams = ($TeamsDelays/$TeamsMC).toString('P')
-$PercentViva = ($VivaDelays/$VivaMC).toString('P')
-$PercentOther = ($OtherDelays/$OtherMC).toString('P')
+$PercentDelayed = Get-SafePercentage -Numerator $DelayedPosts.count -Denominator $Report.count
+$PercentExchange = Get-SafePercentage -Numerator $ExchangeDelays -Denominator $ExchangeMC
+$PercentIntune = Get-SafePercentage -Numerator $IntuneDelays -Denominator $IntuneMC
+$PercentM365Apps = Get-SafePercentage -Numerator $M365AppsDelays -Denominator $M365AppsMC
+$PercentM365Suite = Get-SafePercentage -Numerator $M365SuiteDelays -Denominator $M365SuiteMC
+$PercentWebApps = Get-SafePercentage -Numerator $WebAppsDelays -Denominator $WebAppsMC
+$PercentDefender = Get-SafePercentage -Numerator $DefenderDelays -Denominator $DefenderMC
+$PercentOneDrive = Get-SafePercentage -Numerator $OneDriveDelays -Denominator $OneDriveMC
+$PercentPlanner = Get-SafePercentage -Numerator $PlannerDelays -Denominator $PlannerMC
+$PercentSharePoint = Get-SafePercentage -Numerator $SharePointDelays -Denominator $SharePointMC
+$PercentStream = Get-SafePercentage -Numerator $StreamDelays -Denominator $StreamMC
+$PercentTeams = Get-SafePercentage -Numerator $TeamsDelays -Denominator $TeamsMC
+$PercentViva = Get-SafePercentage -Numerator $VivaDelays -Denominator $VivaMC
+$PercentOther = Get-SafePercentage -Numerator $OtherDelays -Denominator $OtherMC
 
 Write-Host ""
 Write-Host ("{0} message center posts analyzed - report data is available in {1}." -f $MCPosts.count, $CSVOutputFile)
@@ -192,8 +190,8 @@ Write-Host ("Teams                     {0} ({1})" -f $TeamsDelays, $PercentTeams
 Write-Host ("Viva                      {0} ({1})" -f $VivaDelays, $PercentViva)
 Write-Host ("Other workloads           {0} ({1})" -f $OtherDelays, $PercentOther)
 
-# An example script used to illustrate a concept. More information about the topic can be found in the Office 365 for IT Pros eBook https://gum.co/O365IT/
-# and/or a relevant article on https://office365itpros.com or https://www.practical365.com. See our post about the Office 365 for IT Pros repository # https://office365itpros.com/office-365-github-repository/ for information about the scripts we write.
+# An example script used to illustrate a concept. More information about the topic can be found in the Microsoft 365 for IT Pros eBook https://gum.co/O365IT/
+# and/or a relevant article on https://office365itpros.com. See our post about the Microsoft 365 for IT Pros repository # https://office365itpros.com/office-365-github-repository/ for information about the scripts we write.
 
 # Do not use our scripts in production until you are satisfied that the code meets the need of your organization. Never run any code downloaded from the Internet without
 # first validating the code in a non-production environment.
