@@ -72,6 +72,7 @@ Function Get-ArticleMeta {
     Return ""
 }
 
+# Start processing...
 Write-Host ("Downloading Message Center RSS feed from {0}" -f $FeedUrl)
 Try {
     $Response = Invoke-WebRequest -Uri $FeedUrl -UseBasicParsing -ErrorAction Stop
@@ -183,13 +184,13 @@ ForEach ($Post in $Matches) {
     ForEach ($Tag in $Post.MatchingTags) {
         Switch ($Tag.ToLowerInvariant()) {
             "user impact" {
-                $TagBadges.Add(('<span style="display:inline-block;background:#0078d4;color:#ffffff;border-radius:3px;padding:2px 7px;margin:0 3px 2px 0;font-weight:600;">{0}</span>' -f (Get-Html $Tag)))
+                $TagBadges.Add(('<span style="display:inline-block;background:#0078d4;color:#ffffff;border-radius:3px;padding:2px 7px;margin:0 6px 2px 0;font-weight:600;">{0}</span>' -f (Get-Html $Tag)))
             }
             "new feature" {
-                $TagBadges.Add(('<span style="display:inline-block;background:#107c10;color:#ffffff;border-radius:3px;padding:2px 7px;margin:0 3px 2px 0;font-weight:600;">{0}</span>' -f (Get-Html $Tag)))
+                $TagBadges.Add(('<span style="display:inline-block;background:#107c10;color:#ffffff;border-radius:3px;padding:2px 7px;margin:0 6px 2px 0;font-weight:600;">{0}</span>' -f (Get-Html $Tag)))
             }
             "admin impact" {
-                $TagBadges.Add(('<span style="display:inline-block;background:#d83b01;color:#ffffff;border-radius:3px;padding:2px 7px;margin:0 3px 2px 0;font-weight:600;">{0}</span>' -f (Get-Html $Tag)))
+                $TagBadges.Add(('<span style="display:inline-block;background:#d83b01;color:#ffffff;border-radius:3px;padding:2px 7px;margin:0 6px 2px 0;font-weight:600;">{0}</span>' -f (Get-Html $Tag)))
             }
         }
     }
@@ -197,7 +198,7 @@ ForEach ($Post in $Matches) {
     $Rows.Add(@"
 <section style="margin:0 0 20px 0">
   <h3 style="margin:0 0 5px 0"><a href="$(Get-Html $Post.Link)">$(Get-Html $Post.Title)</a></h3>
-  <div><b>Tagged as:</b> $($TagBadges -join "")</div>
+  <div><b>Tagged as:</b> $($TagBadges -join " ")</div>
   <div><b>Published/updated:</b> $(Get-Html $DateText)</div>
   <p style="margin:6px 0 0 0">$(Get-Html $Post.Summary)</p>
 </section>
