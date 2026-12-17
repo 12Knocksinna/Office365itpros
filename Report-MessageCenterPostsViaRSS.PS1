@@ -3,7 +3,7 @@
 # a selected address for a DL containing people who want to know about MC posts.
 
 # V1.0 17-Dec-2026
-# GitHub link:
+# GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Report-MessageCenterPostsViaRSS.PS1
 
 # By default, the script reads the message post repository managed by Merril Fernando, but it could read others (if you change the code)
 # The default lookback is the last seven days. This could be changed to generate a report based on whatever period you want.
