@@ -329,20 +329,9 @@ function Send-OAuthSmtpMessage {
         $TcpClient.Connect($Server, $Port)
         $NetworkStream = $TcpClient.GetStream()
 
-        $Reader = New-Object System.IO.StreamReader(
-            $NetworkStream,
-            [System.Text.Encoding]::ASCII,
-            $false,
-            1024,
-            $true
-        )
+        $Reader = New-Object System.IO.StreamReader($NetworkStream,[System.Text.Encoding]::ASCII,$false,1024,$true)
 
-        $Writer = New-Object System.IO.StreamWriter(
-            $NetworkStream,
-            [System.Text.Encoding]::ASCII,
-            1024,
-            $true
-        )
+        $Writer = New-Object System.IO.StreamWriter($NetworkStream,[System.Text.Encoding]::ASCII,1024,$true)
 
         $Writer.NewLine = "`r`n"
         $Writer.AutoFlush = $true
@@ -496,10 +485,7 @@ function Send-OAuthSmtpMessage {
         }
 
         If ($DataResponse.Code -ne 250) {
-            throw (
-                "Exchange Online rejected the message: {0}" -f
-                $DataResponse.Text
-            )
+            throw ( "Exchange Online rejected the message: {0}" -f $DataResponse.Text )
         }
 
         $Result = [PSCustomObject]@{
@@ -589,8 +575,7 @@ $AccessToken = Get-OAuthAccessToken -TenantId $TenantId -ClientId $AppId -Certif
 $MsgBody = (Get-Content -Path ".\Message.html" -Raw)
 
 # And submit the message for processing
-$Result = Send-OAuthSmtpMessage -Server "smtp.office365.com" -Port 587 -AccessToken $AccessToken -FromAddress $MsgFrom -FromName "Customer Services" `
-    -ToAddress $Recipient -Subject "SMTP OAuth 2.0 test" -Body $MsgBody
+$Result = Send-OAuthSmtpMessage -Server "smtp.office365.com" -Port 587 -AccessToken $AccessToken -FromAddress $MsgFrom -FromName "Customer Services" -ToAddress $Recipient -Subject "SMTP OAuth 2.0 test" -Body $MsgBody
 
 $Result
 
