@@ -53,11 +53,15 @@ ForEach ($SubscriptionGroup in ($SkuData | Group-Object -Property SkuId)) {
 ForEach ($R in $SkuReport) {
     $DaysToRenew = $null
     $SkuRenewalDate = $SkuHash[[string]$R.SkuId]
-    $R | Add-Member -NotePropertyName "Renewal date" -NotePropertyValue $SkuRenewalDate -Force 
     If ($SkuRenewalDate) {
-        $RenewalDate = ([datetime]$SkuRenewalDate).Date
+        $RenewalDateTime = [datetimeoffset]::Parse([string]$SkuRenewalDate)
+        $FormattedRenewalDate = $RenewalDateTime.ToString('dd-MMM-yyyy HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+        $RenewalDate = $RenewalDateTime.Date
         $DaysToRenew = ($RenewalDate - (Get-Date).Date).Days
+    } Else {
+        $FormattedRenewalDate = $null
     }
+    $R | Add-Member -NotePropertyName "Renewal date" -NotePropertyValue $FormattedRenewalDate -Force
     $R | Add-Member -NotePropertyName "Days to renewal" -NotePropertyValue $DaysToRenew -Force
 }
 $SkuReport | Format-Table SkuPartNumber, ActiveUnits, WarningUnits, ConsumedUnits, "Renewal date", "Days to renewal" -AutoSize
