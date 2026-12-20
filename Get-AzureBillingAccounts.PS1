@@ -7,8 +7,7 @@
     Reports Microsoft 365 billing accounts and subscriptions.
 
 .DESCRIPTION
-    Combines Azure Billing account and subscription information
-    with Microsoft Graph commercial subscription data.
+    Combines Azure Billing account and subscription information with Microsoft Graph commercial subscription data.
 
     Matches subscriptions using:
         Azure Billing subscription name
@@ -25,10 +24,11 @@
         - CSV export
 
         Example:
-        .\Get-M365BillingReport.ps1 `
-            -AzureSubscriptionId "00000000-0000-0000-0000-000000000000" `
-            -TenantId $TenantData.Id `
-            -AccountId $User.UserPrincipalName
+        .\Get-M365BillingReport.ps1 -AzureSubscriptionId "00000000-0000-0000-0000-000000000000" `
+            -TenantId $TenantData.Id -AccountId $User.UserPrincipalName
+
+    V1.0    20-Dec-2026
+    GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Get-AzureBillingAccounts.PS1
 
 .PARAMETER AzureSubscriptionId
     Azure subscription ID used to establish the Azure context.
