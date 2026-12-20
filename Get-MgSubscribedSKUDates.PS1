@@ -41,23 +41,66 @@ $SkuData = $SkuData | Where-Object { $_.Status -eq 'Enabled' }
 # Put the renewal information into a hash table
 $SkuHash = @{}
 ForEach ($SubscriptionGroup in ($SkuData | Group-Object -Property SkuId)) {
-    $RenewalDate = $SubscriptionGroup.Group.nextLifecycleDateTime |
-        Where-Object { $null -ne $_ } |
-        Sort-Object |
-        Select-Object -First 1
-    If ($RenewalDate) {
-        $SkuHash[[string]$SubscriptionGroup.Name] = $RenewalDate
+    $SkuId = [string]$SubscriptionGroup.Name
+    $SubscriptionPartGroups = $SubscriptionGroup.Group | Group-Object -Property SkuPartNumber
+    ForEach ($SubscriptionPartGroup in $SubscriptionPartGroups) {
+        $RenewalDate = $SubscriptionPartGroup.Group.nextLifecycleDateTime |
+            Where-Object { $null -ne $_ } |
+            Sort-Object |
+            Select-Object -First 1
+        If ($RenewalDate) {
+            $SkuPartNumber = [string]$SubscriptionPartGroup.Name
+            $SkuHash["$SkuId|$SkuPartNumber"] = $RenewalDate
+        }
+    }
+
+    If ($SubscriptionPartGroups.Count -eq 1) {
+        $SkuPartNumber = [string]$SubscriptionPartGroups[0].Name
+        $SkuHash[$SkuId] = $SkuHash["$SkuId|$SkuPartNumber"]
     }
 }
 # Update the report with the renewal information
 ForEach ($R in $SkuReport) {
     $DaysToRenew = $null
-    $SkuRenewalDate = $SkuHash[[string]$R.SkuId]
+    $SkuId = [string]$R.SkuId
+    $SkuPartNumber = [string]$R.SkuPartNumber
+    $SkuRenewalDate = $SkuHash["$SkuId|$SkuPartNumber"]
+    If ($null -eq $SkuRenewalDate) {
+        $SkuRenewalDate = $SkuHash[$SkuId]
+    }
     If ($SkuRenewalDate) {
-        $RenewalDateTime = [datetimeoffset]::Parse([string]$SkuRenewalDate)
-        $FormattedRenewalDate = $RenewalDateTime.ToString('dd-MMM-yyyy HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
-        $RenewalDate = $RenewalDateTime.Date
-        $DaysToRenew = ($RenewalDate - (Get-Date).Date).Days
+        If ($SkuRenewalDate -is [datetimeoffset]) {
+            $RenewalDateTime = [datetimeoffset]$SkuRenewalDate
+        } ElseIf ($SkuRenewalDate -is [datetime]) {
+            $RenewalDateTime = [datetimeoffset][datetime]$SkuRenewalDate
+        } Else {
+            $RenewalDateText = [string]$SkuRenewalDate
+            $RenewalDateTime = [datetimeoffset]::MinValue
+            $Parsed = $false
+            ForEach ($CultureName in @([System.Globalization.CultureInfo]::InvariantCulture.Name, 'en-US', 'en-GB')) {
+                $Culture = [System.Globalization.CultureInfo]::GetCultureInfo($CultureName)
+                $ParsedRenewalDate = [datetimeoffset]::MinValue
+                If ([datetimeoffset]::TryParse(
+                    $RenewalDateText,
+                    $Culture,
+                    [System.Globalization.DateTimeStyles]::AllowWhiteSpaces,
+                    [ref]$ParsedRenewalDate)) {
+                    $RenewalDateTime = $ParsedRenewalDate
+                    $Parsed = $true
+                    Break
+                }
+            }
+            If (-not $Parsed) {
+                Write-Error "Unable to parse renewal date '$RenewalDateText' for SKU '$SkuPartNumber'."
+                $FormattedRenewalDate = $null
+                $DaysToRenew = $null
+            }
+        }
+        If ($Parsed -or $SkuRenewalDate -is [datetimeoffset] -or $SkuRenewalDate -is [datetime]) {
+            $FormattedRenewalDate = $RenewalDateTime.ToString('dd-MMM-yyyy HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+            $RenewalDate = $RenewalDateTime.Date
+            $DaysToRenew = ($RenewalDate - (Get-Date).Date).Days
+        }
     } Else {
         $FormattedRenewalDate = $null
     }
