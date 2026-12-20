@@ -24,6 +24,12 @@
         - Pagination for both APIs
         - CSV export
 
+        Example:
+        .\Get-M365BillingReport.ps1 `
+            -AzureSubscriptionId "00000000-0000-0000-0000-000000000000" `
+            -TenantId $TenantData.Id `
+            -AccountId $User.UserPrincipalName
+
 .PARAMETER AzureSubscriptionId
     Azure subscription ID used to establish the Azure context.
 
@@ -181,9 +187,7 @@ ForEach ($Account in $BillingAccounts) {
 
 # Identify subscription IDs returned by tenant-level MOSA accounts.
 
-$TenantMosaIds = [System.Collections.Generic.HashSet[string]]::new(
-    [System.StringComparer]::OrdinalIgnoreCase
-)
+$TenantMosaIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 ForEach ($Item in $BillingData) {
 
@@ -202,14 +206,8 @@ $FilteredBillingData = [System.Collections.Generic.List[object]]::new()
 $DuplicateCount = 0
 
 ForEach ($Item in $BillingData) {
-    $IsIndividualMosa = (
-        $Item.AgreementType -eq 'MicrosoftOnlineServicesProgram' -and
-        $Item.AccountType -eq 'Individual'
-    )
-    If (
-        $IsIndividualMosa -and
-        $TenantMosaIds.Contains($Item.SubscriptionId)
-    ) {
+    $IsIndividualMosa = ($Item.AgreementType -eq 'MicrosoftOnlineServicesProgram' -and $Item.AccountType -eq 'Individual')
+    If ($IsIndividualMosa -and $TenantMosaIds.Contains($Item.SubscriptionId)) {
         $DuplicateCount++
         continue
     }
@@ -347,14 +345,6 @@ ForEach ($Record in $Report) {
 }
 
 # ------------------------------------------------------------
-# Export report
-# ------------------------------------------------------------
-
-$OutputDirectory = $pwd
-
-$Report | Sort-Object BillingAccount, SkuPartNumber, BillingDisplayName | Export-Csv -Path $OutputFile -NoTypeInformation -Encoding utf8
-
-# ------------------------------------------------------------
 # Summary
 # ------------------------------------------------------------
 
@@ -369,21 +359,22 @@ $Report | Group-Object TrialStatus | Select-Object Name, Count | Format-Table -A
 Write-Host "`nKnown subscription replacements"
 
 $Report | Where-Object RenewalStatus -ne 'Not identified' | Select-Object BillingAccount,
-        SkuPartNumber,
-        GraphStatus,
-        RenewalStatus,
-        RelatedSubscriptionId,
-        RenewalNotes | Format-Table -AutoSize
+        SkuPartNumber, GraphStatus, RenewalStatus, RelatedSubscriptionId, RenewalNotes | Format-Table -AutoSize
 
 Write-Host "`nUnmatched active subscriptions"
 
 $Report | Where-Object {$_.MatchStatus -ne 'Matched' -and ($_.BillingStatus -eq 'Active' -or $_.GraphStatus -eq 'Enabled')} |
-    Select-Object BillingAccount,
-        BillingDisplayName,
-        ProductType,
-        SkuPartNumber,
-        MatchStatus,
-        TrialStatus | Format-Table -AutoSize
+    Select-Object BillingAccount, BillingDisplayName, ProductType, SkuPartNumber, MatchStatus, TrialStatus | Format-Table -AutoSize
+
+Write-Host ""
+Write-Host "The Microsoft 365 admin center view"
+Write-Host "-----------------------------------"
+$Report | Where-Object { $_.CommerceSubscriptionId -and ($_.BillingStatus -eq 'Active' -or $null -eq $_.BillingStatus)} |
+  Select-Object SkuPartNumber, BillingAccount, BillingStatus, GraphStatus, TotalLicenses, MatchStatus |
+  Format-Table -AutoSize
+
+$OutputCSVFile = ("{0}\{1}" -f $pwd, $OutputFile)
+$Report | Sort-Object BillingAccount, SkuPartNumber, BillingDisplayName | Export-Csv -Path $OutputCSVFile -NoTypeInformation -Encoding utf8
 
 Write-Host "`nTotal report records: $($Report.Count)"
 Write-Host "Report exported to $OutputFile"
