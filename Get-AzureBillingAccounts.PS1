@@ -35,6 +35,10 @@
 
 .PARAMETER OutputFile
     Path for the CSV report.
+
+.PARAMETER TenantId
+    Microsoft Entra tenant ID. If omitted, the tenant is taken from the
+    Microsoft Graph organization context.
 #>
 
 param(
@@ -43,17 +47,49 @@ param(
     [guid]$AzureSubscriptionId,
 
     [Parameter(Mandatory = $false)]
-    [string]$OutputFile = "M365BillingSubscriptions.csv"
+    [string]$OutputFile = "M365BillingSubscriptions.csv",
+
+    [Parameter(Mandatory = $false)]
+    [guid]$TenantId
 )
 
 # Connect to Azure and Microsoft Graph
 
-Connect-MgGraph -Scopes "Organization.Read.All" |  Out-Null
-$TenantData = Get-MgOrganization
-Set-AzContext -SubscriptionId $AzureSubscriptionId -Tenant $TenantData.Id | Out-Null
-$User = (Get-MgContext).Account
+$GraphContext = Get-MgContext
+$GraphScopes = @($GraphContext.Scopes)
+$HasOrganizationScope = $GraphScopes | Where-Object {
+    ($_ -eq 'Organization.Read.All') -or ($_ -like '*/Organization.Read.All')
+}
+$TenantMismatch = $TenantId -and $GraphContext -and
+    (-not [string]::IsNullOrWhiteSpace([string]$GraphContext.TenantId)) -and
+    ([guid]$GraphContext.TenantId -ne $TenantId)
 
-Connect-AzAccount -SubscriptionId $AzureSubscriptionId -Tenant $TenantData.Id  -AccountId $User |  Out-Null
+If (-not $GraphContext -or -not $HasOrganizationScope -or $TenantMismatch) {
+    If ($TenantMismatch) {
+        Disconnect-MgGraph | Out-Null
+    }
+    $GraphParameters = @{
+        Scopes    = @('Organization.Read.All')
+        NoWelcome = $true
+    }
+    If ($TenantId) {
+        $GraphParameters.TenantId = [string]$TenantId
+    }
+    Connect-MgGraph @GraphParameters | Out-Null
+}
+
+$TenantData = Get-MgOrganization -ErrorAction Stop | Select-Object -First 1
+If ($TenantId -and ([guid]$TenantData.Id -ne $TenantId)) {
+    throw "The Microsoft Graph organization tenant '$($TenantData.Id)' does not match requested tenant '$TenantId'."
+}
+$AzureTenantId = [string]$TenantData.Id
+
+try {
+    Set-AzContext -SubscriptionId $AzureSubscriptionId -Tenant $AzureTenantId -ErrorAction Stop | Out-Null
+} catch {
+    Connect-AzAccount -SubscriptionId $AzureSubscriptionId -Tenant $AzureTenantId -ErrorAction Stop | Out-Null
+    Set-AzContext -SubscriptionId $AzureSubscriptionId -Tenant $AzureTenantId -ErrorAction Stop | Out-Null
+}
 
 # Confirm the Azure context
 $AzContext = Get-AzContext
@@ -96,7 +132,11 @@ function Get-BillingApiResults {
     $NextUri = $Path
 
     while ($NextUri) {
-        $Response = Invoke-AzRestMethod -Method GET -Path $NextUri -ErrorAction Stop
+        If ($NextUri -match '^https?://') {
+            $Response = Invoke-AzRestMethod -Method GET -Uri $NextUri -ErrorAction Stop
+        } Else {
+            $Response = Invoke-AzRestMethod -Method GET -Path $NextUri -ErrorAction Stop
+        }
         If ($Response.StatusCode -ne 200) {
             throw "Azure Billing API returned HTTP $($Response.StatusCode): $($Response.Content)"
         }
@@ -373,11 +413,15 @@ $Report | Where-Object { $_.CommerceSubscriptionId -and ($_.BillingStatus -eq 'A
   Select-Object SkuPartNumber, BillingAccount, BillingStatus, GraphStatus, TotalLicenses, MatchStatus |
   Format-Table -AutoSize
 
-$OutputCSVFile = ("{0}\{1}" -f $pwd, $OutputFile)
+$OutputCSVFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputFile)
+$OutputDirectory = [System.IO.Path]::GetDirectoryName($OutputCSVFile)
+If ($OutputDirectory -and -not (Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
+    throw "The output directory '$OutputDirectory' does not exist."
+}
 $Report | Sort-Object BillingAccount, SkuPartNumber, BillingDisplayName | Export-Csv -Path $OutputCSVFile -NoTypeInformation -Encoding utf8
 
 Write-Host "`nTotal report records: $($Report.Count)"
-Write-Host "Report exported to $OutputFile"
+Write-Host "Report exported to $OutputCSVFile"
 
 # An example script used to illustrate a concept. More information about the topic can be found in the Microsoft 365 for IT Pros eBook https://gum.co/O365IT/
 # and/or a relevant article on https://office365itpros.com. See our post about the Microsoft 365 for IT Pros repository 
