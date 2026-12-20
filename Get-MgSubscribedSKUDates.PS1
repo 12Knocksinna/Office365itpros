@@ -2,7 +2,7 @@
 # An enhancement to the standard Get-MgSubscribedSKU cmdlet to add renewal dates to the output
 #
 # V1.0 1-June-2023
-# GitHub Link:
+# GitHub Link: https://github.com/12Knocksinna/Office365itpros/blob/master/Get-MgSubscribedSKUDates.PS1
 # See https://office365itpros.com/2023/07/06/microsoft-365-subscriptions-ps/ for an article
 
 # Directory.Read.All will do too, but LicenseAssignment.Read.All is the lowest privilege permission to read SKUs. Organization.Read.All is
