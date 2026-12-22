@@ -5,6 +5,8 @@
 # V1.0 21-Oct-2025
 # V1.1 19-Aug-2026      Fix a few bugs!
 # V1.2 22-Dec-2026      Bulletproof a few sections and make sure that the right scopes are used
+# V1.3 22-Dec-2026      Make sure managed identities are not logged as not belonging to a tenant. 
+#                       Make sure that app registrations without a valid owning tenant are logged as being owned by the tenant.
 
 # GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Report-AppsAndServicePrincipals.PS1
 # Associated article: https://practical365.com/service-principal-analysis-report/
@@ -348,7 +350,11 @@ ForEach ($SP in $ServicePrincipals) {
         }
     }
 
-    If ($SP.ServicePrincipalType -ne "ManagedIdentity" -and $SP.AppOwnerOrganizationId) {
+    If ($SP.ServicePrincipalType -eq "ManagedIdentity") {
+        $AppTenantName = "Managed identity"
+    } ElseIf ($isApp) {
+        $AppTenantName = $TenantName
+    } ElseIf ($SP.AppOwnerOrganizationId) {
         If ($SP.AppOwnerOrganizationId -eq $TenantId) { #Resolve tenant name
             $AppTenantName = $TenantName 
         } Else {
