@@ -4,6 +4,7 @@
 
 # V1.0 21-Oct-2025
 # V1.1 19-Aug-2026      Fix a few bugs!
+# V1.2 22-Dec-2026      Bulletproof a few sections and make sure that the right scopes are used
 
 # GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Report-AppsAndServicePrincipals.PS1
 # Associated article: https://practical365.com/service-principal-analysis-report/
@@ -15,7 +16,7 @@
 # If running interactively, don't use an elevated PowerShell (admin) session as you'll run into WAM problems 
 
 [array]$RequiredScopes = "RoleAssignmentSchedule.Read.Directory", "Application.Read.All", "CrossTenantInformation.ReadBasic.All", `
-    "Mail.Send", "User.ReadBasic.All", "Auditog.Read.All"
+    "Mail.Send", "User.ReadBasic.All", "AuditLog.Read.All"
 $Interactive = $false
 $AppOnly = $false
 
@@ -26,30 +27,46 @@ $AppId = '562b6538-de32-4d6f-90c4-580f74ae9efd'
 $TenantId = 'a662313f-14fc-43a2-9a7a-d2e27f4f3478'
 $Thumbprint = '8CD4AD070C7447BA767EAB5DA659A02E6411BB80'
 
-Connect-MgGraph -AppId $AppId -TenantId $TenantId -CertificateThumbprint $Thumbprint -NoWelcome
-
-# Check if running in app-ony mode
-If ((Get-MgContext).AuthType -eq "AppOnly") {
-    Write-Output "Connected to Microsoft Graph in app-only mode"
-    $MsgFrom =  "no-reply@office365itpros.com"
-    $AppOnly  = $true
-    $Interactive = $false
-} 
-
 # Determine if we're interactive or in Azure Automation (or other non-interactive) context
-If ([Environment]::UserInteractive -and $AppOnly -eq $false) { 
+If ([Environment]::UserInteractive) {
     # We're running interactively...
     Clear-Host
     Write-Host "Script running interactively... connecting to the Graph" -ForegroundColor Yellow
-    Connect-MgGraph -NoWelcome -Scopes $RequiredScopes
+    Try {
+        Connect-MgGraph -NoWelcome -Scopes $RequiredScopes -ErrorAction Stop
+    } Catch {
+        Throw "Interactive Microsoft Graph authentication failed: $($_.Exception.Message)"
+    }
+    If (-not (Get-MgContext)) {
+        Throw "Interactive Microsoft Graph authentication did not establish a usable context"
+    }
     $Interactive = $true
     # Email address to use when sending email from interactive session
-    $MsgFrom = (Get-MgContext).Account    
-} ElseIf ($AppOnly -eq $false) { 
-    # We're not, so likely in Azure Automation
-    Write-Output "Executing the runbook to create the last service principal and app registration report..." 
-    Connect-MgGraph -Identity -NoWelcome
-    # Email address to use when sending email from Azure Automation
+    $MsgFrom = (Get-MgContext).Account
+} Else {
+    Write-Output "Executing the runbook to create the last service principal and app registration report..."
+
+    Try {
+        Connect-MgGraph -AppId $AppId -TenantId $TenantId -CertificateThumbprint $Thumbprint -NoWelcome -ErrorAction Stop
+    } Catch {
+        Write-Warning "Certificate authentication failed; attempting managed identity authentication: $($_.Exception.Message)"
+        Try {
+            Connect-MgGraph -Identity -NoWelcome -ErrorAction Stop
+        } Catch {
+            Throw "Managed identity Microsoft Graph authentication failed: $($_.Exception.Message)"
+        }
+    }
+
+    $GraphContext = Get-MgContext
+    If (-not $GraphContext) {
+        Throw "Microsoft Graph authentication did not establish a usable context"
+    }
+
+    $AppOnly = $GraphContext.AuthType -eq "AppOnly"
+    If ($AppOnly) {
+        Write-Output "Connected to Microsoft Graph in app-only mode"
+    }
+    # Email address to use for app-only Azure Automation or runbook connections
     $MsgFrom = "no-reply@office365itpros.com"
 }
 
@@ -178,19 +195,36 @@ ForEach ($SP in $ServicePrincipals) {
     If ($Interactive) {
         Write-Progress -Activity "Examining application $i of $($ServicePrincipals.Count): $($SP.DisplayName)" -PercentComplete (($i / $ServicePrincipals.Count) * 100)    
     }
-    $AppOwners = $null; $AppOwnersString = $null; $AppRedirectUris = $null; $AppIdentifierUris = $null; $App = $null
+    $AppOwners = $null; $AppOwnersString = $null; $AppRedirectUris = $null; $AppIdentifierUris = $null; $App = $null; $AppName = $null
+    $AppTenantName = "Not available"
+    $AppLookupFailed = $false
     $AppId = $SP.AppId
     Try {
         # Check if an app registration exists for this service principal
-        $App = Get-MgApplication -filter "appId eq '$AppId'" `
+        [array]$MatchingApps = Get-MgApplication -filter "appId eq '$AppId'" `
             -Property Id, displayName, AppId, Notes, CreateDateTime, Owners, VerifiedPublisher, Tags, AppRoles, PublisherDomain, passwordCredentials, KeyCredentials, SignInAudience, Web -ErrorAction Stop 
-        $isApp = $true
+        $App = $MatchingApps | Select-Object -First 1
     } Catch {
-        # No app found, so this service principal is probably an enterprise app or managed identity
+        $StatusCode = $null
+        If ($_.Exception.Response) {
+            $StatusCode = $_.Exception.Response.StatusCode.value__
+        }
+        $ErrorCode = If ($_.ErrorDetails) { $_.ErrorDetails.Message } Else { $null }
+        If ($StatusCode -eq 404 -or $ErrorCode -match 'Request_ResourceNotFound') {
+            $App = $null
+        } Else {
+            Write-Warning "Failed to retrieve app registration for $($SP.DisplayName) ($AppId): $($_.Exception.Message)"
+            $App = $null
+            $AppLookupFailed = $true
+        }
+    }
+
+    $isApp = $null -ne $App
+    If (-not $isApp) {
+        # No app registration found or lookup failed; use service principal details for the fallback name and date
         $CreatedDateTime = Get-Date $SP.additionalProperties['createdDateTime'] -Format "dd-MMM-yyyy HH:mm"
         $AppName = $SP.DisplayName
-        $isApp = $false
-    }   
+    }
 
     If ($isApp) {
         $AppOwnersString = $null
@@ -259,6 +293,7 @@ ForEach ($SP in $ServicePrincipals) {
     If ($AppRoles) {
         [array]$Permissions = @()
         ForEach ($AppRole in $AppRoles) { 
+            [string]$Permission = $null
             Switch ($AppRole.ResourceDisplayName) {
                 "Microsoft Graph" { 
                 [string]$Permission = $GraphRoles[$AppRole.AppRoleId] }
@@ -272,6 +307,9 @@ ForEach ($SP in $ServicePrincipals) {
                 [string]$Permission = $TeamsPermissions[$AppRole.AppRoleId] }
                 "Microsoft Rights Management Services" {
                 [string]$Permission = $RightsManagementPermissions[$AppRole.AppRoleId] }
+            }
+            If ([string]::IsNullOrWhiteSpace($Permission)) {
+                $Permission = "{0}: unknown app role {1}" -f $AppRole.ResourceDisplayName, $AppRole.AppRoleId
             }
             $Permissions += $Permission
         }
@@ -413,8 +451,8 @@ ForEach ($SP in $ServicePrincipals) {
 
     $AppReportLine = [PSCustomObject]@{
         AppName                         = $AppName
-        AppType                         = If ($isApp) { "App registration" } Else { 'Service principal' }
-        AppDescription                  = If ($isApp) { $App.Notes } Else { $SP.Description }
+        AppType                         = If ($isApp) { "App registration" } ElseIf ($AppLookupFailed) { "App lookup failed" } Else { 'Service principal' }
+        AppDescription                  = If ($isApp) { $App.Notes } ElseIf ($AppLookupFailed) { "App registration lookup failed" } Else { $SP.Description }
         AppOwners                       = $AppOwnersString
         AppCreatedDateTime              = $CreatedDateTime
         'App Access'                    = $AccessAllowedToApp
@@ -436,8 +474,8 @@ ForEach ($SP in $ServicePrincipals) {
         'Owning tenant'                 = $AppTenantName
         'App Publisher Domain'          = $App.PublisherDomain
         'Verified Publisher'            = $SP.VerifiedPublisher.DisplayName
-        AppId                           = $App.Id
-        AppObjectId                     = $App.AppId
+        AppId                           = If ($App) { $App.AppId } Else { $SP.AppId }
+        AppObjectId                     = If ($App) { $App.Id } Else { $null }
         'Service principal id'          = $SP.Id
         'Service Principal Type'        = $SP.ServicePrincipalType
         'TraitorWare App Warning'       = $TraitorWareAppWarning
@@ -465,7 +503,14 @@ $TotalAppsNoValidPasswordsOrCertificates = $AppReport | `
     Where-Object { $_.AppType -eq 'App registration' -and $_.'Valid App Passwords' -eq 0 -and $_.'App Certificates' -ne "No app certificates" -and $_.'Valid App Certificates' -eq 0 } | Measure-Object | Select-Object -ExpandProperty Count
 $TotalAppsWithHighPriorityPermissions = $AppReport | Where-Object { $_.AppType -eq 'App registration' -and $_.'High-priority permissions' -ne $null } | Measure-Object | Select-Object -ExpandProperty Count
 $TotalSPsWithHighPriorityPermissions = $AppReport | Where-Object { $_.AppType -eq 'Service Principal' -and $_.'High-priority permissions' -ne $null } | Measure-Object | Select-Object -ExpandProperty Count
-$TotalAppsWithWarnings = $AppReport | Where-Object { $_.AppType -eq "App registration" -and $_.'Traitor Ware App Warning' -ne $null -or $_.'Non-Alphanumeric Name Warning' -ne $null -or $_.'Test App Name Warning' -ne $null -or $_.'MACT 1445 Warning' -ne $null } | Measure-Object | Select-Object -ExpandProperty Count
+$TotalAppsWithWarnings = $AppReport | Where-Object {
+    $_.AppType -eq "App registration" -and (
+        $_.'TraitorWare App Warning' -or
+        $_.'Non-Alphanumeric Name Warning' -or
+        $_.'Test App Name Warning' -or
+        $_.'MACT 1445 Warning'
+    )
+} | Measure-Object | Select-Object -ExpandProperty Count
 $TotalMicrosoftSPs = $AppReport | Where-Object { $_.AppType -eq 'Service Principal' -and $_.'Owning tenant' -like "*microsoft*" } | Measure-Object | Select-Object -ExpandProperty Count
 $PercentMicrosoftSPs = ($TotalMicrosoftSPs / $AppReport.Count).ToString('P')    
 $PercentAppswithHighPriorityPermissions = ($TotalAppsWithHighPriorityPermissions / $TotalApps).ToString('P')
@@ -525,12 +570,17 @@ If ($ExcelGenerated) {
 
 # Send the spreadsheet as an email attachment
 $EncodedAttachmentFile = [Convert]::ToBase64String([IO.File]::ReadAllBytes($AttachmentFile))
+$AttachmentContentType = If ($ExcelGenerated) {
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+} Else {
+    'text/csv'
+}
 $MsgAttachments = @(
     @{
         '@odata.type' = '#microsoft.graph.fileAttachment'
         Name = (Split-Path $AttachmentFile -Leaf)
         ContentBytes = $EncodedAttachmentFile
-        ContentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        ContentType = $AttachmentContentType
     }
 )
 
@@ -541,7 +591,7 @@ $ToRecipient.Add("emailAddress",@{'address'=$DestinationEmailAddress})
 # Define the message subject
 $MsgSubject = "Important: Service Principals Analysis Report"
 # Create the HTML content
-$HtmlMsg = "</body></html><p>The output file for the <b>Service Principals Analysis Report</b> is attached to this message. Please review the information at your convenience</p>"
+$HtmlMsg = "<html><body><p>The output file for the <b>Service Principals Analysis Report</b> is attached to this message. Please review the information at your convenience</p>"
 
 # Add the summary content
 $HtmlMsg += "<h2>Service Principals Analysis Summary</h2>"
@@ -563,7 +613,7 @@ $HtmlMsg += ("<tr><td>Total service principals with high-priority permissions:</
 $HtmlMsg += ("<tr><td>Total app registrations with warnings:</td><td>{0}</td></tr>" -f $TotalAppsWithWarnings)
 $HtmlMsg += ("<tr><td>Total newly created service principals (last 10 days):</td><td>{0}</td></tr>" -f $NewServicePrincipals.Count)
 $HtmlMsg += ("<tr><td>Newly created service principals:</td><td>{0}</td></tr>" -f ($NewServicePrincipals.AppName -join ", "))
-$HtmlMsg += "</table></p>"  
+$HtmlMsg += "</table></body></html>"
 
 # Construct the message body 	
 $MsgBody = @{}
@@ -592,7 +642,7 @@ Try {
 }
 
 # An example script used to illustrate a concept. More information about the topic can be found in the Microsoft 365 for IT Pros eBook https://gum.co/O365IT/
-# and/or a relevant article on https://office365itpros.com or https://www.practical365.com. See our post about the Microsoft 365 for IT Pros repository 
+# and/or a relevant article on https://office365itpros.com. See our post about the Microsoft 365 for IT Pros repository
 # https://office365itpros.com/office-365-github-repository/ for information about the scripts we write.
 
 # Do not use our scripts in production until you are satisfied that the code meets the needs of your organization. Never run any code downloaded from 
