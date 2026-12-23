@@ -7,6 +7,7 @@
 # V1.2 22-Dec-2026      Bulletproof a few sections and make sure that the right scopes are used
 # V1.3 22-Dec-2026      Make sure managed identities are not logged as not belonging to a tenant. 
 #                       Make sure that app registrations without a valid owning tenant are logged as being owned by the tenant.
+# V1.4 23-Dec-2026      Added administrator priority section to email
 
 # GitHub link: https://github.com/12Knocksinna/Office365itpros/blob/master/Report-AppsAndServicePrincipals.PS1
 # Associated article: https://practical365.com/service-principal-analysis-report/
@@ -86,8 +87,27 @@ If ($Interactive) {
     }
 }
 
-# Get tenant name
-$TenantName = (Get-MgOrganization).DisplayName
+# Get tenant name and host domain
+$Organization = @(Get-MgOrganization -Property DisplayName, VerifiedDomains | Select-Object -First 1)[0]
+$TenantName = [string]$Organization.DisplayName
+[array]$VerifiedDomains = @($Organization.VerifiedDomains)
+$HostDomain = [string](($VerifiedDomains | Where-Object {
+    $_.IsDefault -eq $true -or [string]$_.IsDefault -eq "True"
+} | Select-Object -First 1 -ExpandProperty Name))
+If ([string]::IsNullOrWhiteSpace($HostDomain)) {
+    $HostDomain = [string](($VerifiedDomains | Where-Object {
+        $_.IsInitial -eq $true -or [string]$_.IsInitial -eq "True"
+    } | Select-Object -First 1 -ExpandProperty Name))
+}
+If ([string]::IsNullOrWhiteSpace($HostDomain)) {
+    $HostDomain = [string]($VerifiedDomains | Select-Object -First 1 -ExpandProperty Name)
+}
+If ([string]::IsNullOrWhiteSpace($HostDomain)) {
+    $HostDomain = "Unknown"
+}
+$HostDomain = $HostDomain.Trim()
+$script:HostDomain = $HostDomain
+Write-Verbose ("Host domain selected for managed identities: {0}" -f $script:HostDomain)
 
 # Set up to run
 # Known Traitorware apps list - see https://huntresslabs.github.io/rogueapps/
@@ -351,7 +371,10 @@ ForEach ($SP in $ServicePrincipals) {
     }
 
     If ($SP.ServicePrincipalType -eq "ManagedIdentity") {
-        $AppTenantName = "Managed identity"
+        $AppTenantName = [string]$script:HostDomain
+        If ([string]::IsNullOrWhiteSpace($AppTenantName)) {
+            $AppTenantName = "Unknown"
+        }
     } ElseIf ($isApp) {
         $AppTenantName = $TenantName
     } ElseIf ($SP.AppOwnerOrganizationId) {
@@ -524,6 +547,168 @@ $ServicePrincipalsSignedInLast2Years = $AppReport | Where-Object { $_.'Days sinc
 $PercentServicePrincipalsSignedInLast2Years = ($ServicePrincipalsSignedInLast2Years / $AppReport.Count).ToString('P')
 [array]$NewServicePrincipals = $AppReport | Where-Object { $_.'Service Principal Created Date' -like "*Newly created service principal*" } 
 
+# Build administrator priority details for the end-of-report email.
+$WarningApps = @($AppReport | Where-Object {$_.AppType -eq "App registration" -and ($_.'TraitorWare App Warning' -or $_.'Non-Alphanumeric Name Warning' -or
+        $_.'Test App Name Warning' -or $_.'MACT 1445 Warning') })
+$WarningAppDetails = @(
+    ForEach ($WarningApp in $WarningApps) {
+        [array]$Warnings = @(
+            $WarningApp.'TraitorWare App Warning',
+            $WarningApp.'Non-Alphanumeric Name Warning',
+            $WarningApp.'Test App Name Warning',
+            $WarningApp.'MACT 1445 Warning'
+        ) | Where-Object { $_ }
+
+        "<b>{0}</b>: {1}<br>" -f `
+            [System.Net.WebUtility]::HtmlEncode([string]$WarningApp.AppName),
+            [System.Net.WebUtility]::HtmlEncode([string]($Warnings -join "; "))
+    }
+) -join ""
+If ([string]::IsNullOrWhiteSpace($WarningAppDetails)) { $WarningAppDetails = "None detected" }
+
+$HighPriorityAppDetails = @(
+    ForEach ($HighPriorityApp in ($AppReport | Where-Object { $_.AppType -eq 'App registration' -and $_.'High-priority permissions' })) {
+        [array]$PermissionDetails = @()
+        If ($HighPriorityApp.'Application permissions') {
+            [array]$ApplicationPermissions = @($HighPriorityApp.'Application permissions' -split ',\s*' |
+                Where-Object { $HighPriorityPermissions -contains $_ })
+            If ($ApplicationPermissions) {
+                $PermissionDetails += "Application: " + ($ApplicationPermissions -join ", ")
+            }
+        }
+        If ($HighPriorityApp.'Delegated permissions') {
+            [array]$DelegatedPermissions = @()
+            ForEach ($DelegatedPermission in ($HighPriorityApp.'Delegated permissions' -replace "`n", ", " -split ',\s*')) {
+                $DelegatedPermissionName = $DelegatedPermission -replace ' \(Admin\)| \(User\)$', ''
+                If ($HighPriorityPermissions -contains $DelegatedPermissionName) {
+                    $DelegatedPermissions += $DelegatedPermission
+                }
+            }
+            If ($DelegatedPermissions) {
+                $PermissionDetails += "Delegated: " + ($DelegatedPermissions -join ", ")
+            }
+        }
+        If ($PermissionDetails) {
+            "<b>{0}</b>: {1}<br>" -f `
+                [System.Net.WebUtility]::HtmlEncode([string]$HighPriorityApp.AppName),
+                [System.Net.WebUtility]::HtmlEncode([string]($PermissionDetails -join "; "))
+        }
+    }
+) -join ""
+If ([string]::IsNullOrWhiteSpace($HighPriorityAppDetails)) { $HighPriorityAppDetails = "None detected" }
+
+$HighPrioritySPDetails = @(
+    ForEach ($HighPrioritySP in ($AppReport | Where-Object { $_.AppType -eq 'Service Principal' -and $_.'High-priority permissions' })) {
+        "<b>{0}</b>: {1}; Owning tenant: {2}; Application permissions: {3}<br>" -f `
+            [System.Net.WebUtility]::HtmlEncode([string]$HighPrioritySP.AppName),
+            [System.Net.WebUtility]::HtmlEncode([string]$HighPrioritySP.'Service Principal last used'),
+            [System.Net.WebUtility]::HtmlEncode([string]$HighPrioritySP.'Owning tenant'),
+            [System.Net.WebUtility]::HtmlEncode([string]$HighPrioritySP.'Application permissions')
+    }
+) -join ""
+If ([string]::IsNullOrWhiteSpace($HighPrioritySPDetails)) { $HighPrioritySPDetails = "None detected" }
+
+$NewServicePrincipalNames = If ($NewServicePrincipals) { $NewServicePrincipals.AppName -join "; " } Else { "None detected" }
+$LegacySPNames = @($AppReport | Where-Object { $_.'Service Principal Type' -eq "Legacy" } | ForEach-Object { $_.AppName }) -join "; "
+If ([string]::IsNullOrWhiteSpace($LegacySPNames)) { $LegacySPNames = "None detected" }
+$NonMicrosoftNeverUsedItems = @($AppReport | Where-Object {
+        $_.AppType -eq 'Service Principal' -and
+        $_.'Service Principal Type' -ne "ManagedIdentity" -and
+        $_.'Service Principal last used' -eq "Never" -and
+        ![string]::IsNullOrWhiteSpace([string]$_.'Owning tenant') -and
+        [string]$_.'Owning tenant' -ne $TenantName -and
+        [string]$_.'Owning tenant' -ne $HostDomain -and
+        [string]$_.'Owning tenant' -notmatch '(?i)microsoft'
+    })
+$NonMicrosoftNeverUsed = $NonMicrosoftNeverUsedItems.Count
+$NonMicrosoftNeverUsedDetails = @(
+    ForEach ($NeverUsedItem in $NonMicrosoftNeverUsedItems) {
+        "<b>{0}</b> (Owning tenant: {1})<br>" -f `
+            [System.Net.WebUtility]::HtmlEncode([string]$NeverUsedItem.AppName),
+            [System.Net.WebUtility]::HtmlEncode([string]$NeverUsedItem.'Owning tenant')
+    }
+) -join ""
+If ([string]::IsNullOrWhiteSpace($NonMicrosoftNeverUsedDetails)) { $NonMicrosoftNeverUsedDetails = "None detected" }
+
+# Build details for the service principal and application risk review section.
+$NonMicrosoftOrUnverified = @(
+    ForEach ($Item in $AppReport) {
+        $Unverified = [string]::IsNullOrWhiteSpace([string]$Item.'Verified Publisher')
+        $OwningTenant = [string]$Item.'Owning tenant'
+        $NonMicrosoft = $OwningTenant -and
+            $OwningTenant -ne $TenantName -and
+            $OwningTenant -ne $HostDomain -and
+            $OwningTenant -notmatch '(?i)microsoft'
+        If ($NonMicrosoft -or $Unverified) {
+            "{0} (Owning tenant: {1}; Verified publisher: {2})" -f `
+                $Item.AppName,
+                $(If ($Item.'Owning tenant') { $Item.'Owning tenant' } Else { "Not available" }),
+                $(If ($Unverified) { "Unverified or not reported" } Else { $Item.'Verified Publisher' })
+        }
+    }
+) -join "; "
+If ([string]::IsNullOrWhiteSpace($NonMicrosoftOrUnverified)) { $NonMicrosoftOrUnverified = "None detected" }
+
+$GrantedHighPriorityApps = @(
+    ForEach ($Item in $AppReport) {
+        If ($Item.'High-priority permissions' -and $Item.'Application permissions') {
+            "{0} ({1})" -f $Item.AppName, $Item.'Application permissions'
+        }
+    }
+) -join "; "
+If ([string]::IsNullOrWhiteSpace($GrantedHighPriorityApps)) { $GrantedHighPriorityApps = "None detected" }
+
+$NoSignIn365 = @(
+    ForEach ($Item in $AppReport) {
+        If ($Item.'Days since last sign-in' -eq "Never" -or
+            ($Item.'Days since last sign-in' -is [int] -and $Item.'Days since last sign-in' -ge 365)) {
+            "{0} ({1})" -f $Item.AppName, $Item.'Days since last sign-in'
+        }
+    }
+) -join "; "
+If ([string]::IsNullOrWhiteSpace($NoSignIn365)) { $NoSignIn365 = "None detected" }
+
+$NoSignIn730 = @(
+    ForEach ($Item in $AppReport) {
+        If ($Item.'Days since last sign-in' -eq "Never" -or
+            ($Item.'Days since last sign-in' -is [int] -and $Item.'Days since last sign-in' -ge 730)) {
+            "{0} ({1})" -f $Item.AppName, $Item.'Days since last sign-in'
+        }
+    }
+) -join "; "
+If ([string]::IsNullOrWhiteSpace($NoSignIn730)) { $NoSignIn730 = "None detected" }
+
+$CredentialRiskDetails = @(
+    ForEach ($Item in $AppReport) {
+        [array]$CredentialRisks = @()
+        If ([string]$Item.'App Passwords' -match '\[!\]') { $CredentialRisks += "password: " + $Item.'App Passwords' }
+        If ([string]$Item.'App Certificates' -match '\[!\]') { $CredentialRisks += "certificate: " + $Item.'App Certificates' }
+        If ($CredentialRisks) { "{0} ({1})" -f $Item.AppName, ($CredentialRisks -join "; ") }
+    }
+) -join "; "
+If ([string]::IsNullOrWhiteSpace($CredentialRiskDetails)) { $CredentialRiskDetails = "None detected" }
+
+$NoOwnerOrPurpose = @(
+    ForEach ($Item in $AppReport) {
+        $NoOwner = [string]::IsNullOrWhiteSpace([string]$Item.AppOwners) -or $Item.AppOwners -eq "No owners found"
+        $NoPurpose = [string]::IsNullOrWhiteSpace([string]$Item.AppDescription)
+        If ($NoOwner -and $NoPurpose) { $Item.AppName }
+    }
+) -join "; "
+If ([string]::IsNullOrWhiteSpace($NoOwnerOrPurpose)) { $NoOwnerOrPurpose = "None detected" }
+
+$NewWithUnexpectedConsentOrPermissions = @(
+    ForEach ($Item in $NewServicePrincipals) {
+        If ($Item.'Application permissions' -or $Item.'Delegated permissions' -or
+            $Item.'TraitorWare App Warning' -or $Item.'MACT 1445 Warning') {
+            "{0} (Application permissions: {1}; Delegated permissions: {2})" -f `
+                $Item.AppName,
+                $(If ($Item.'Application permissions') { $Item.'Application permissions' } Else { "None" }),
+                $(If ($Item.'Delegated permissions') { $Item.'Delegated permissions' } Else { "None" })
+        }
+    }
+) -join "; "
+If ([string]::IsNullOrWhiteSpace($NewWithUnexpectedConsentOrPermissions)) { $NewWithUnexpectedConsentOrPermissions = "None detected" }
 
 Write-Output ""
 Write-Output "Service Principals Report Summary"
@@ -599,14 +784,46 @@ $MsgSubject = "Important: Service Principals Analysis Report"
 # Create the HTML content
 $HtmlMsg = "<html><body><p>The output file for the <b>Service Principals Analysis Report</b> is attached to this message. Please review the information at your convenience</p>"
 
-# Add the summary content
-$HtmlMsg += "<h2>Service Principals Analysis Summary</h2>"
+# Add administrator action priorities with report-derived values and priority highlighting.
+$HtmlWarningAppDetails = $WarningAppDetails
+$HtmlHighPriorityAppDetails = $HighPriorityAppDetails
+$HtmlHighPrioritySPDetails = $HighPrioritySPDetails
+$HtmlNewServicePrincipalNames = [System.Net.WebUtility]::HtmlEncode([string]$NewServicePrincipalNames)
+$HtmlLegacySPNames = [System.Net.WebUtility]::HtmlEncode([string]$LegacySPNames)
+
+$HtmlMsg += "<h2>Recommended administrator action priorities</h2>"
 $HtmlMsg += "<table border='1' cellpadding='5' cellspacing='0' style='border-collapse:collapse;'>"
+$HtmlMsg += "<tr><th align='left'>Priority</th><th align='left'>Finding</th><th align='left'>Administrator action</th></tr>"
+$HtmlMsg += ("<tr style='background-color:#F8CBAD'><td><b>Critical review</b></td><td><b>{0} app registrations with warnings</b><br>{1}</td><td>Show the application names and specific warnings. Escalate immediately if they involve suspicious credentials, consent, or redirect URIs.</td></tr>" -f $TotalAppsWithWarnings, $HtmlWarningAppDetails)
+$HtmlMsg += ("<tr style='background-color:#FCE4D6'><td><b>High</b></td><td><b>{0} app registrations with high-priority permissions</b><br>{1}</td><td>Identify applications with permissions such as Mail.Read, Mail.Send, Files.Read.All, Sites.FullControl.All, or RoleManagement.ReadWrite.Directory. Distinguish application from delegated permissions and review actual grants.</td></tr>" -f $TotalAppsWithHighPriorityPermissions, $HtmlHighPriorityAppDetails)
+$HtmlMsg += ("<tr style='background-color:#FCE4D6'><td><b>High</b></td><td><b>{0} service principals with high-priority permissions</b><br>{1}</td><td>Examine non-Microsoft applications first, especially those with application permissions and recent sign-in activity.</td></tr>" -f $TotalSPsWithHighPriorityPermissions, $HtmlHighPrioritySPDetails)
+$HtmlMsg += ("<tr style='background-color:#FFF2CC'><td><b>Medium</b></td><td><b>{0} app registrations without valid passwords or certificates</b></td><td>Check whether they are intended to use credentials. Some may be public clients, use federated credentials, or have no need for authentication secrets. Flag only those that require credentials.</td></tr>" -f $TotalAppsNoValidPasswordsOrCertificates)
+$HtmlMsg += ("<tr style='background-color:#FFF2CC'><td><b>Medium</b></td><td><b>{0} service principals never used</b> ({1} non-Microsoft)<br>{2}</td><td>Identify non-Microsoft service principals with no successful sign-in and no documented business purpose. Treat them as cleanup candidates, not automatic deletion targets.</td></tr>" -f $TotalSPsNotUsed, $NonMicrosoftNeverUsed, $NonMicrosoftNeverUsedDetails)
+$HtmlMsg += ("<tr style='background-color:#FFF2CC'><td><b>Medium</b></td><td><b>{0} service principals created in the last 10 days</b><br>{1}</td><td>Check creator, owner, permissions, consent, and expected deployment activity.</td></tr>" -f $NewServicePrincipals.Count, $HtmlNewServicePrincipalNames)
+$HtmlMsg += ("<tr style='background-color:#E2F0D9'><td><b>Low</b></td><td><b>{0} legacy service principals</b><br>{1}</td><td>Identify their purpose and whether they depend on obsolete authentication methods.</td></tr>" -f $TotalLegacySPs, $HtmlLegacySPNames)
+$HtmlMsg += "</table>"
+
+$HtmlMsg += "<h2>Service principal and application risk review</h2>"
+$HtmlMsg += "<table border='1' cellpadding='5' cellspacing='0' style='border-collapse:collapse;'>"
+$HtmlMsg += "<tr><th align='left'>Risk</th><th align='left'>Detected items</th></tr>"
+$HtmlMsg += ("<tr style='background-color:#F8CBAD'><td><b>Non-Microsoft publisher or unverified publisher</b></td><td>{0}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$NonMicrosoftOrUnverified))
+$HtmlMsg += ("<tr style='background-color:#FCE4D6'><td><b>High-priority application permissions actually granted</b></td><td>{0}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$GrantedHighPriorityApps))
+$HtmlMsg += ("<tr style='background-color:#FFF2CC'><td><b>No successful sign-in for 365 days or more</b></td><td>{0}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$NoSignIn365))
+$HtmlMsg += ("<tr style='background-color:#FFF2CC'><td><b>No successful sign-in for 730 days or more</b></td><td>{0}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$NoSignIn730))
+$HtmlMsg += ("<tr style='background-color:#F8CBAD'><td><b>Expired credentials or credentials expiring within 30 days</b></td><td>{0}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$CredentialRiskDetails))
+$HtmlMsg += ("<tr style='background-color:#FFF2CC'><td><b>No documented owner or business purpose</b></td><td>{0}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$NoOwnerOrPurpose))
+$HtmlMsg += ("<tr style='background-color:#F8CBAD'><td><b>Newly created application with unexpected consent or permissions</b></td><td>{0}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$NewWithUnexpectedConsentOrPermissions))
+$HtmlMsg += "</table>"
+
+# Add the summary content at the end of the report sections.
+$HtmlMsg += "<h2>Service Principals Analysis Summary</h2>"
+$HtmlMsg += "<table border='1' cellpadding='5' cellspacing='0' style='border-collapse:collapse;table-layout:fixed;width:650px;'>"
+$HtmlMsg += "<colgroup><col style='width:auto;'><col style='width:140px;'></colgroup>"
 $HtmlMsg += "<tr><th align='left'>Metric</th><th align='left'>Value</th></tr>"
 $HtmlMsg += ("<tr><td>Total service principals:</td><td>{0}</td></tr>" -f $AppReport.Count)
 $HtmlMsg += ("<tr><td>Total Microsoft-owned service principals:</td><td>{0} ({1})</td></tr>" -f $TotalMicrosoftSPs, $PercentMicrosoftSPs)
 $HtmlMsg += ("<tr><td>Total non-Microsoft service principals:</td><td>{0}</td></tr>" -f ($AppReport.Count - $TotalMicrosoftSPs))
-$HtmlMsg += ("<tr><td>Total app registrations:</td><td>{0}</td></tr>" -f $TotalApps)            
+$HtmlMsg += ("<tr><td>Total app registrations:</td><td>{0}</td></tr>" -f $TotalApps)
 $HtmlMsg += ("<tr><td>Total managed identities:</td><td>{0}</td></tr>" -f $TotalManagedIdentities)
 $HtmlMsg += ("<tr><td>Total legacy service principals:</td><td>{0}</td></tr>" -f $TotalLegacySPs)
 $HtmlMsg += ("<tr><td>Total service principals signed in within last 2 years:</td><td>{0} ({1})</td></tr>" -f $ServicePrincipalsSignedInLast2Years, $PercentServicePrincipalsSignedInLast2Years)
@@ -618,8 +835,14 @@ $HtmlMsg += ("<tr><td>Total app registrations with high-priority permissions:</t
 $HtmlMsg += ("<tr><td>Total service principals with high-priority permissions:</td><td>{0}</td></tr>" -f $TotalSPsWithHighPriorityPermissions)
 $HtmlMsg += ("<tr><td>Total app registrations with warnings:</td><td>{0}</td></tr>" -f $TotalAppsWithWarnings)
 $HtmlMsg += ("<tr><td>Total newly created service principals (last 10 days):</td><td>{0}</td></tr>" -f $NewServicePrincipals.Count)
-$HtmlMsg += ("<tr><td>Newly created service principals:</td><td>{0}</td></tr>" -f ($NewServicePrincipals.AppName -join ", "))
-$HtmlMsg += "</table></body></html>"
+$HtmlNewServicePrincipalNames = [System.Net.WebUtility]::HtmlEncode([string]($NewServicePrincipals.AppName -join ", "))
+$HtmlMsg += ("<tr><td>Newly created service principals:</td><td>{0}</td></tr>" -f $HtmlNewServicePrincipalNames)
+$HtmlMsg += "</table>"
+
+$ReportGeneratedAt = [System.Net.WebUtility]::HtmlEncode((Get-Date -Format "dd-MMM-yyyy HH:mm:ss K"))
+$HtmlMsg += "<p style='margin-top:20px;border-top:1px solid #999;padding-top:8px;color:#555;font-size:12px;'>"
+$HtmlMsg += ("<b>Disclaimer:</b> These results were generated on {0}. Administrators should check individual service principals and applications, including their owners, permissions, credentials, sign-in activity, and business purpose, before deciding what action to take." -f $ReportGeneratedAt)
+$HtmlMsg += "</p></body></html>"
 
 # Construct the message body 	
 $MsgBody = @{}
@@ -641,7 +864,7 @@ $EmailParameters.Add('isDeliveryReceiptRequested', $true)
 Try {
     Send-MgUserMail -UserId $MsgFrom -BodyParameter $EmailParameters -ErrorAction Stop
     Write-Output ("Service Principals analysis report emailed to {0}" -f $ToRecipient.emailAddress.address)
-    Write-Output "All done!"
+    Write-Output "Reporting completed and results have been shared!"
 } Catch {
     Write-Output "Unable to send email"
     Write-Output $_.Exception.Message
