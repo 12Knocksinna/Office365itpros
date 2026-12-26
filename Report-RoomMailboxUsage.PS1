@@ -182,7 +182,7 @@ ForEach ($Room in $RoomMailboxes) {
           End               = Get-Date($MeetingEnd) -format g
           Day               = (Get-Date($MeetingStart)).DayOfWeek
           Duration          = $Duration
-          Location          = $event.location.displayname
+          Location          = $CalendarEvent.location.displayname
           RequiredAttendees = $RequiredAttendees.emailaddress.name -join ", "
           OptionalAttendees = $OptionalAttendees.emailaddress.name -join ", "
           TotalAttendees    = $AllAttendees.Count
