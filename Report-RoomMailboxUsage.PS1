@@ -150,34 +150,34 @@ ForEach ($Room in $RoomMailboxes) {
     }
     If ($Data) {
      Write-Host ("Found {0} calendar events for the {1} room" -f $CalendarData.Count, $Room.DisplayName)
-     ForEach ($Event in $CalendarData) {
-        [datetime]$MeetingStart = ConvertFrom-GraphDateTime -Value $Event.start.datetime -TimeZoneId $Event.originalStartTimeZone
-        [datetime]$MeetingEnd   = ConvertFrom-GraphDateTime -Value $Event.end.datetime -TimeZoneId $Event.originalEndTimeZone
+     ForEach ($CalendarEvent in $CalendarData) {
+        [datetime]$MeetingStart = ConvertFrom-GraphDateTime -Value $CalendarEvent.start.datetime -TimeZoneId $CalendarEvent.originalStartTimeZone
+        [datetime]$MeetingEnd   = ConvertFrom-GraphDateTime -Value $CalendarEvent.end.datetime -TimeZoneId $CalendarEvent.originalEndTimeZone
 
         # Calculate meeting duration in minutes. If it's an all-day event, use 480 minutes
-        If ($Event.IsAllDay -eq $False) {
+        If ($CalendarEvent.IsAllDay -eq $False) {
             $Duration =  ($MeetingEnd - $MeetingStart).TotalMinutes 
         } Else { 
             $Duration = 480 
         }
      
-        [array]$AllAttendees = ($Event.Attendees | Where-Object {$_.Type -ne "resource"} )
-        [array]$RequiredAttendees = ($Event.Attendees | Where-Object {$_.Type -eq "required"}) 
-        [array]$OptionalAttendees = ($Event.Attendees | Where-Object {$_.Type -eq "optional"})
+        [array]$AllAttendees = ($CalendarEvent.Attendees | Where-Object {$_.Type -ne "resource"} )
+        [array]$RequiredAttendees = ($CalendarEvent.Attendees | Where-Object {$_.Type -eq "required"}) 
+        [array]$OptionalAttendees = ($CalendarEvent.Attendees | Where-Object {$_.Type -eq "optional"})
         # Create output line - add one to the total attendees to account for the organizer
         $DataLine = [PSCustomObject] @{
           Room              = $Room.displayName
           Mail              = $Room.emailAddress
-          Type              = $Event.type
-          Organizer         = $Event.organizer.emailaddress.name
-          OrganizerEmail    = $Event.organizer.emailaddress.address
-          Created           = Get-Date($Event.createdDateTime) -format g
-          Modified          = Get-Date($Event.lastModifiedDateTime) -format g
-          TimeZone          = $Event.originalStartTimeZone
-          Subject           = $Event.Subject
-          AllDay            = $Event.IsAllDay
-          Online            = $Event.isOnlineMeeting
-          OnlineProvider    = $Event.onlineMeetingProvider
+          Type              = $CalendarEvent.type
+          Organizer         = $CalendarEvent.organizer.emailaddress.name
+          OrganizerEmail    = $CalendarEvent.organizer.emailaddress.address
+          Created           = Get-Date($CalendarEvent.createdDateTime) -format 'dd-MMM-yyyy HH:mm'
+          Modified          = Get-Date($CalendarEvent.lastModifiedDateTime) -format 'dd-MMM-yyyy HH:mm'
+          TimeZone          = $CalendarEvent.originalStartTimeZone
+          Subject           = $CalendarEvent.Subject
+          AllDay            = $CalendarEvent.IsAllDay
+          Online            = $CalendarEvent.isOnlineMeeting
+          OnlineProvider    = $CalendarEvent.onlineMeetingProvider
           Start             = Get-Date($MeetingStart) -format g
           End               = Get-Date($MeetingEnd) -format g
           Day               = (Get-Date($MeetingStart)).DayOfWeek
@@ -189,7 +189,7 @@ ForEach ($Room in $RoomMailboxes) {
           Required          = $RequiredAttendees.Count
           Optional          = $OptionalAttendees.Count
           TotalAtEvent      = $AllAttendees.Count + 1
-          EventId           = $Event.Id }
+          EventId           = $CalendarEvent.Id }
        $CalendarInfo.Add($DataLine)
 
      } #End ForEach Event
