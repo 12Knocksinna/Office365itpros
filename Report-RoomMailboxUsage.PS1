@@ -3,6 +3,7 @@
 # with cmdlets from the Microsoft Graph PowerShell SDK
 
 # V1.0 19-Sep-2024  Conversion from Graph API to Graph SDK cmdlets
+# V2.0 26-Dec-2026  Added pagination support and other fixes
 
 # GitHub Link: https://github.com/12Knocksinna/Office365itpros/blob/master/Report-RoomMailboxUsage.PS1
 
@@ -29,6 +30,70 @@ Function New-DayString {
   
   Return $OutputString
 }
+
+Function ConvertFrom-GraphDateTime {
+    Param(
+        [string]$Value,
+        [string]$TimeZoneId)
+
+    If ([String]::IsNullOrWhiteSpace($Value)) {
+        Return $Null
+    }
+
+    $InvariantCulture = [System.Globalization.CultureInfo]::InvariantCulture
+    $DateTimeStyles = [System.Globalization.DateTimeStyles]::AllowWhiteSpaces
+    $HasOffset = $Value -match '(?:Z|[+-]\d{2}:?\d{2})$'
+
+    If ($HasOffset) {
+        $ParsedOffset = [DateTimeOffset]::Parse($Value, $InvariantCulture)
+        $IsZulu = $Value -match 'Z$'
+        If ($IsZulu -and $TimeZoneId) {
+            Try {
+                $GraphTimeZone = [TimeZoneInfo]::FindSystemTimeZoneById($TimeZoneId)
+                $ParsedDateTime = [TimeZoneInfo]::ConvertTimeFromUtc($ParsedOffset.UtcDateTime, $GraphTimeZone)
+                Return [Datetime]::SpecifyKind($ParsedDateTime, [DateTimeKind]::Unspecified)
+            } Catch {
+                Write-Warning ("Unable to resolve Graph timezone '{0}'; using the supplied offset wall time." -f $TimeZoneId)
+            }
+        }
+        Return [Datetime]::SpecifyKind($ParsedOffset.DateTime, [DateTimeKind]::Unspecified)
+    }
+
+    $ParsedDateTime = [Datetime]::Parse($Value, $InvariantCulture, $DateTimeStyles)
+    Return [Datetime]::SpecifyKind($ParsedDateTime, [DateTimeKind]::Unspecified)
+}
+
+Function Get-GraphResponseProperty {
+    Param(
+        [Object]$Response,
+        [string]$Name)
+
+    If ($Null -eq $Response) {
+        Return $Null
+    }
+
+    $DirectProperty = $Response.PSObject.Properties[$Name]
+    If ($DirectProperty) {
+        Return $DirectProperty.Value
+    }
+
+    $AdditionalPropertiesProperty = $Response.PSObject.Properties['AdditionalProperties']
+    If ($AdditionalPropertiesProperty -and $AdditionalPropertiesProperty.Value -is [System.Collections.IDictionary]) {
+        $AdditionalProperties = $AdditionalPropertiesProperty.Value
+        If ($AdditionalProperties.Contains($Name)) {
+            Return $AdditionalProperties[$Name]
+        }
+
+        $NormalizedName = $Name -replace '^@', ''
+        ForEach ($Key in $AdditionalProperties.Keys) {
+            If (([string]$Key -replace '^@', '') -eq $NormalizedName) {
+                Return $AdditionalProperties[$Key]
+            }
+        }
+    }
+
+    Return $Null
+}
   
 # Values to connect to the Graph in app-only mode. The Entra ID app must have 
 # the Graph Calendar.Read.All and Place.Read.All application permissions
@@ -47,20 +112,28 @@ $ReportingPeriodDays = (($End - $Start).Days)-1
 
 Write-Host "Looking for room mailboxes and workspaces..."
 [array]$RoomMailboxes = Get-MgPlaceAsRoom -All -PageSize 500
-If (!($RoomMailboxes)) {
-    Write-Host "No room mailboxes found - exiting" ; break
-}
 # No SDK cmdlet available for workspaces, so we need to run a Graph API request
 $Uri = "https://graph.microsoft.com/beta/places/microsoft.graph.workspace"
-[array]$WorkSpaces = Invoke-MgGraphRequest -Uri $Uri -Method GET -OutputType PSObject -ErrorAction Stop
+$WorkspaceData = [System.Collections.Generic.List[Object]]::new()
+Do {
+    $WorkspacePage = Invoke-MgGraphRequest -Uri $Uri -Method GET -OutputType PSObject -ErrorAction Stop
+    $WorkspaceValues = Get-GraphResponseProperty -Response $WorkspacePage -Name 'value'
+    If ($WorkspaceValues) {
+        $WorkspaceData.AddRange(@($WorkspaceValues))
+    }
+    $Uri = Get-GraphResponseProperty -Response $WorkspacePage -Name '@odata.nextLink'
+} While ($Uri)
 
-$WorkSpaces = $WorkSpaces.Value | Select-Object Id, displayName, Phone, EmailAddress, Type, Capacity, Location 
+$WorkSpaces = $WorkspaceData | Select-Object Id, displayName, Phone, EmailAddress, Type, Capacity, Location
 # Combine workspaces with room mailboxes if any are found
 If ($WorkSpaces) { 
     $RoomMailboxes = $WorkSpaces + $RoomMailboxes
 }
 # Eliminate any room mailboxes or workspaces that don't have an email address
 $RoomMailboxes = $RoomMailboxes | Where-Object {$_.EmailAddress -ne $Null} | Sort-Object DisplayName
+If (!($RoomMailboxes)) {
+    Write-Host "No room mailboxes or workspaces found - exiting" ; break
+}
 
 Write-Host ("Scanning room mailboxes for calendar events from {0} to {1}" -f $StartDate, $EndDate)
 $CalendarInfo = [System.Collections.Generic.List[Object]]::new() 
@@ -78,8 +151,8 @@ ForEach ($Room in $RoomMailboxes) {
     If ($Data) {
      Write-Host ("Found {0} calendar events for the {1} room" -f $CalendarData.Count, $Room.DisplayName)
      ForEach ($Event in $CalendarData) {
-        [datetime]$MeetingStart =  Get-Date($Event.start.datetime) 
-        [datetime]$MeetingEnd   = Get-Date($Event.end.datetime)
+        [datetime]$MeetingStart = ConvertFrom-GraphDateTime -Value $Event.start.datetime -TimeZoneId $Event.originalStartTimeZone
+        [datetime]$MeetingEnd   = ConvertFrom-GraphDateTime -Value $Event.end.datetime -TimeZoneId $Event.originalEndTimeZone
 
         # Calculate meeting duration in minutes. If it's an all-day event, use 480 minutes
         If ($Event.IsAllDay -eq $False) {
@@ -123,12 +196,12 @@ ForEach ($Room in $RoomMailboxes) {
     } #End if
 } #End ForEach Room
 
+$TotalEvents = $CalendarInfo.Count
 If ($TotalEvents -eq 0) {
     Write-Host "No calendar events found in the reporting period - exiting" 
     break
 }
 
-$TotalEvents = $CalendarInfo.Count
 [array]$TopRooms = $CalendarInfo | Group-Object Room -NoElement | Sort-Object Count -Descending | Select-Object Name, Count
 [array]$TopOrganizers = $CalendarInfo | Group-Object Organizer -NoElement | Sort-Object Count -Descending | Select-Object Name, Count
 [array]$OnlineMeetings = $CalendarInfo | Where-Object {$_.Online -eq $True}
@@ -245,20 +318,30 @@ ForEach ($Room in $Rooms) {
 
 Write-Host ""
 Write-Host "Analysis complete. Generating output files..."
+$ExcelGenerated = $False
+$DownloadsFolder = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path)
+$RoomSummaryOutputFile = $DownloadsFolder + "\Room Mailboxes Usage Report.xlsx"
+$TopOrganizersOutputFile = $DownloadsFolder + "\Top Room Organizers.xlsx"
+
 If (Get-Module ImportExcel -ListAvailable) {
-    $ExcelGenerated = $True
-    Import-Module ImportExcel -ErrorAction SilentlyContinue
-    $RoomSummaryOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\Room Mailboxes Usage Report.xlsx"
-    $RoomSummary | Export-Excel -Path $RoomSummaryOutputFile -WorksheetName "Room Mailboxes Usage" `
-        -Title ("Room Mailboxes Usage Report from {0} to {1}" -f (Get-Date($Start) -format 'dd-MMM-yyyy'), (Get-Date($End) -format 'dd-MMM-yyyy')) -TitleBold -TableName "RoomMailboxesUsage"  
-    $TopOrganizersOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\Top Room Organizers.xlsx"
-    $TopOrganizers | Export-Excel -Path $TopOrganizersOutputFile -WorksheetName "Top Room Organizers" `
-        -Title ("Top Room Organizers Report from {0} to {1}" -f (Get-Date($Start) -format 'dd-MMM-yyyy'), (Get-Date($End) -format 'dd-MMM-yyyy')) -TitleBold -TableName "TopRoomOrganizers" 
-} Else {
-    $RoomSummaryCSVOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\Room Mailboxes Usage Report.CSV"
-    $RoomSummary | Export-Csv -Path $RoomSummaryCSVOutputFile -NoTypeInformation -Encoding Utf8
-    $TopOrganizersCSVOutputFile = ((New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path) + "\Top Room Organizers Report.CSV"
-    $TopOrganizers | Export-Csv -Path $TopOrganizersCSVOutputFile -NoTypeInformation -Encoding Utf8
+    Try {
+        Import-Module ImportExcel -ErrorAction Stop
+        $RoomSummary | Export-Excel -Path $RoomSummaryOutputFile -WorksheetName "Room Mailboxes Usage" `
+            -Title ("Room Mailboxes Usage Report from {0} to {1}" -f (Get-Date($Start) -format 'dd-MMM-yyyy'), (Get-Date($End) -format 'dd-MMM-yyyy')) -TitleBold -TableName "RoomMailboxesUsage" -ErrorAction Stop
+        $TopOrganizers | Export-Excel -Path $TopOrganizersOutputFile -WorksheetName "Top Room Organizers" `
+            -Title ("Top Room Organizers Report from {0} to {1}" -f (Get-Date($Start) -format 'dd-MMM-yyyy'), (Get-Date($End) -format 'dd-MMM-yyyy')) -TitleBold -TableName "TopRoomOrganizers" -ErrorAction Stop
+        $ExcelGenerated = $True
+    } Catch {
+        Write-Warning ("Unable to generate Excel output. Falling back to CSV. Error: {0}" -f $_.Exception.Message)
+        Remove-Item -LiteralPath $RoomSummaryOutputFile, $TopOrganizersOutputFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+If (-not $ExcelGenerated) {
+    $RoomSummaryCSVOutputFile = $DownloadsFolder + "\Room Mailboxes Usage Report.CSV"
+    $RoomSummary | Export-Csv -Path $RoomSummaryCSVOutputFile -NoTypeInformation -Encoding Utf8 -ErrorAction Stop
+    $TopOrganizersCSVOutputFile = $DownloadsFolder + "\Top Room Organizers Report.CSV"
+    $TopOrganizers | Export-Csv -Path $TopOrganizersCSVOutputFile -NoTypeInformation -Encoding Utf8 -ErrorAction Stop
 }
 
 If ($ExcelGenerated) {
@@ -267,8 +350,8 @@ If ($ExcelGenerated) {
     Write-Host ("CSV files generated in your Downloads folder: {0}, {1}" -f $RoomSummaryCSVOutputFile, $TopOrganizersCSVOutputFile)
 } 
 
-# An example script used to illustrate a concept. More information about the topic can be found in the Office 365 for IT Pros eBook https://gum.co/O365IT/
-# and/or a relevant article on https://office365itpros.com or https://www.practical365.com. See our post about the Office 365 for IT Pros repository 
+# An example script used to illustrate a concept. More information about the topic can be found in the Microsoft 365 for IT Pros eBook https://gum.co/O365IT/
+# and/or a relevant article on https://office365itpros.com. See our post about the Microsoft 365 for IT Pros repository 
 # https://office365itpros.com/office-365-github-repository/ for information about the scripts we write.
 
 # Do not use our scripts in production until you are satisfied that the code meets the needs of your organization. Never run any code downloaded from 
